@@ -297,3 +297,17 @@ def test_reset_form_checks_the_two_passwords_match_and_shows_api_errors(backend)
 def test_admin_dashboard_shows_the_mock_outbox(backend):
     at = start("E-3001")
     assert any("reset_token=good-token" in c.value for c in at.code)
+
+
+def test_admin_reports_page_offers_a_pdf(backend):
+    at = start("E-3001", view="Reports")
+    assert not at.exception and at.title[0].value == "Reports"
+    assert at.sidebar.radio(key="view").options == ["Dashboard", "Reports", "Agent queue", "Knowledge base", "Chat"]
+    assert at.get("download_button")                                         # the PDF download is offered
+    assert ("GET", "/audit-logs", "E-3001", {"params": {"limit": 50}}) in backend.calls
+    at.multiselect(key="report_sections").set_value([]).run()
+    assert any("at least one section" in i.value for i in at.info)
+
+
+def test_only_admins_get_the_reports_page(backend):
+    assert "Reports" not in start("E-2001").sidebar.radio(key="view").options

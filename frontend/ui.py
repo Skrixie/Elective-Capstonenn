@@ -116,7 +116,7 @@ h2, h3 { letter-spacing: -0.02em; }
   box-shadow: 0 10px 30px -10px rgba(124,92,255,0.55); color: #fff;
 }
 .stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] > button[kind="primary"],
-.stButton > button[data-testid="stBaseButton-primary"], [data-testid="stFormSubmitButton"] > button[data-testid="stBaseButton-primaryFormSubmit"] {
+.stButton > button[data-testid="stBaseButton-primary"], .stDownloadButton > button[data-testid="stBaseButton-primary"], [data-testid="stFormSubmitButton"] > button[data-testid="stBaseButton-primaryFormSubmit"] {
   background: linear-gradient(135deg, #7c5cff, #4f8bff 55%, #22d3ee); border: none; color: #fff;
   background-size: 200% 200%; animation: flow 6s ease infinite;
   box-shadow: 0 8px 26px -10px rgba(124,92,255,0.8);
