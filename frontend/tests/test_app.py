@@ -311,3 +311,17 @@ def test_admin_reports_page_offers_a_pdf(backend):
 
 def test_only_admins_get_the_reports_page(backend):
     assert "Reports" not in start("E-2001").sidebar.radio(key="view").options
+
+
+def test_empty_login_form_asks_for_both_fields_without_calling_the_api(backend):
+    at = AppTest.from_file(APP, default_timeout=20).run()
+    at.get("form_submit_button")[0].click().run()
+    assert any("Enter your Employee ID and password" in e.value for e in at.error)
+    assert not [c for c in backend.calls if c[1] == "/auth/login"]
+
+
+def test_validation_errors_from_the_api_read_as_a_sentence():
+    detail = [{"type": "string_too_short", "loc": ["body", "employee_id"], "msg": "String should have at least 1 character"},
+              {"type": "string_too_short", "loc": ["body", "password"], "msg": "String should have at least 1 character"}]
+    assert api._readable(detail) == "Employee ID is required. Password is required."
+    assert api._readable("Wrong employee ID or password") == "Wrong employee ID or password"

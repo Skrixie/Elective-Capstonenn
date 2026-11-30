@@ -667,7 +667,9 @@ def login_view():
             employee_id = st.text_input("Employee ID", key="login_id", placeholder="E-1001")
             password = st.text_input("Password", type="password", key="login_password")
             submitted = st.form_submit_button("Sign in →", type="primary", width="stretch")
-        if submitted:
+        if submitted and not (employee_id.strip() and password):
+            st.error("Enter your Employee ID and password, or pick a demo account below.")
+        elif submitted:
             try:
                 result = api.login(employee_id.strip(), password)
             except api.ApiError as exc:
