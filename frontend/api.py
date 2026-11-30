@@ -14,8 +14,9 @@ class ApiError(Exception):
 
 def request(method: str, path: str, token: str | None = None, **kwargs):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    kwargs.setdefault("timeout", 180)
     try:
-        response = requests.request(method, API_URL + path, headers=headers, timeout=180, **kwargs)
+        response = requests.request(method, API_URL + path, headers=headers, **kwargs)
     except requests.RequestException:
         raise ApiError(f"Cannot reach the API at {API_URL}. Is the api container running?")
     if response.status_code >= 400:
@@ -23,8 +24,30 @@ def request(method: str, path: str, token: str | None = None, **kwargs):
             detail = response.json().get("detail", response.text)
         except ValueError:
             detail = response.text
-        raise ApiError(str(detail), response.status_code)
+        raise ApiError(_readable(detail), response.status_code)
     return response.json()
+
+
+FIELD_NAMES = {"employee_id": "Employee ID", "password": "Password", "new_password": "New password",
+               "message": "Message", "token": "Reset link"}
+
+
+def _readable(detail) -> str:
+    """FastAPI sends validation problems as a list of dicts. Turn them into one plain sentence."""
+    if not isinstance(detail, list):
+        return str(detail)
+    problems = []
+    for item in detail:
+        if not isinstance(item, dict):
+            problems.append(str(item))
+            continue
+        field = str((item.get("loc") or ["", "input"])[-1])
+        name = FIELD_NAMES.get(field, field.replace("_", " ").capitalize())
+        if item.get("type") in ("string_too_short", "missing"):
+            problems.append(f"{name} is required.")
+        else:
+            problems.append(f"{name}: {item.get('msg', 'invalid value')}.")
+    return " ".join(dict.fromkeys(problems)) or "The request was not valid."
 
 
 def login(employee_id, password):
@@ -85,3 +108,8 @@ def kb_doc(token, sop_id):
 
 def kb_reindex(token, force=False):
     return request("POST", "/kb/reindex", token, params={"force": force})
+
+
+def health():
+    """Used for the online indicator in the sidebar."""
+    return request("GET", "/health", None, timeout=3)
