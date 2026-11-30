@@ -431,3 +431,31 @@ def test_reset_form_checks_the_two_passwords_match_and_shows_api_errors(backend)
 def test_admin_dashboard_shows_the_mock_outbox(backend):
     at = start("E-3001")
     assert any("reset_token=good-token" in c.value for c in at.code)
+
+
+def test_admin_reports_page_offers_a_pdf(backend):
+    at = start("E-3001", view="Reports")
+    assert not at.exception and at.title[0].value == "Reports"
+    assert at.sidebar.radio(key="view").options == ["Dashboard", "Reports", "Agent queue", "Knowledge base", "Account Management", "Chat"]
+    assert at.get("download_button")                                         # the PDF download is offered
+    assert ("GET", "/audit-logs", "E-3001", {"params": {"limit": 50}}) in backend.calls
+    at.multiselect(key="report_sections").set_value([]).run()
+    assert any("at least one section" in i.value for i in at.info)
+
+
+def test_only_admins_get_the_reports_page(backend):
+    assert "Reports" not in start("E-2001").sidebar.radio(key="view").options
+
+
+def test_empty_login_form_asks_for_both_fields_without_calling_the_api(backend):
+    at = AppTest.from_file(APP, default_timeout=20).run()
+    at.get("form_submit_button")[0].click().run()
+    assert any("Enter your Employee ID and password" in e.value for e in at.error)
+    assert not [c for c in backend.calls if c[1] == "/auth/login"]
+
+
+def test_validation_errors_from_the_api_read_as_a_sentence():
+    detail = [{"type": "string_too_short", "loc": ["body", "employee_id"], "msg": "String should have at least 1 character"},
+              {"type": "string_too_short", "loc": ["body", "password"], "msg": "String should have at least 1 character"}]
+    assert api._readable(detail) == "Employee ID is required. Password is required."
+    assert api._readable("Wrong employee ID or password") == "Wrong employee ID or password"

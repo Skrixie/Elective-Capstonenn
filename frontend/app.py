@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 import api
+import report_pdf
 import ui
 
 st.set_page_config(page_title="CapstoneCompany IT Helpdesk", page_icon="🛠️", layout="wide")
@@ -23,7 +24,7 @@ DEMO_ACCOUNTS = [
 VIEWS_BY_ROLE = {
     "employee": ["Chat"],
     "agent": ["Agent queue", "Chat"],
-    "admin": ["Dashboard", "Agent queue", "Knowledge base", "Account Management", "Chat"],
+    "admin": ["Dashboard", "Reports", "Agent queue", "Knowledge base", "Account Management", "Chat"],
 }
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))   # how often an open chat checks for new messages
 STREAM_DELAY = float(os.getenv("STREAM_DELAY", "0.012"))   # seconds per word; 0 turns the effect off
@@ -40,11 +41,7 @@ SUGGESTIONS = [
 ]
 RESOLVED_TEXT = "Thanks, that worked"
 UNRESOLVED_TEXT = "It still does not work"
-INTENT_LABELS = {
-    "password_reset": "Password reset", "account_locked": "Account locked", "vpn_help": "VPN",
-    "access_request": "Access request", "hardware_request": "Hardware", "security_incident": "Security incident",
-    "policy_info": "Policy", "how_to": "How-to", "greeting": "Greeting", "out_of_scope": "Out of scope",
-}
+INTENT_LABELS = report_pdf.INTENT_LABELS
 
 
 def typewriter(text: str):
@@ -525,6 +522,65 @@ def dashboard_view(user: dict):
                 st.code(mail["link"], language=None)
 
 
+# ------------------------------------------------------------------ reports
+
+STATUS_CHOICES = {"Open": "open", "In progress": "in_progress", "Resolved": "resolved", "Closed": "closed"}
+
+
+def reports_view(user: dict):
+    token = user["token"]
+    st.title("Reports")
+    ui.subtitle("Download a PDF of the helpdesk numbers, tickets and audit log to share or print.")
+
+    try:
+        m = api.metrics(token)
+        tickets = api.tickets(token)
+    except api.ApiError as exc:
+        return show_error(exc)
+
+    with st.container(border=True):
+        st.markdown("#### 🧩 What to include")
+        sections = st.multiselect("Sections", list(report_pdf.ALL_SECTIONS), default=list(report_pdf.ALL_SECTIONS),
+                                  key="report_sections")
+        left, right = st.columns(2)
+        statuses = left.multiselect("Tickets to list", list(STATUS_CHOICES), default=["Open", "In progress"],
+                                    key="report_statuses", disabled="Tickets" not in sections)
+        audit_count = right.slider("Audit log entries", 10, 200, 50, step=10, key="report_audit",
+                                   disabled="Audit log" not in sections)
+
+    logs = []
+    if "Audit log" in sections:
+        try:
+            logs = api.audit_logs(token, audit_count)
+        except api.ApiError as exc:
+            show_error(exc)
+
+    chosen = [STATUS_CHOICES[s] for s in statuses]
+    listed = sum(t["status"] in chosen for t in tickets)
+    st.html(ui.stat_cards([
+        ("📑", "Sections", len(sections)),
+        ("💬", "Conversations", m["conversations"]),
+        ("🎫", "Tickets listed", listed if "Tickets" in sections else 0),
+        ("🧾", "Audit entries", len(logs)),
+    ]))
+
+    if not sections:
+        st.info("Pick at least one section to build a report.")
+        return
+
+    now = datetime.now()
+    try:
+        pdf = report_pdf.build_report(m, tickets, logs, sections=sections, generated_by=user["name"],
+                                      generated_at=now, ticket_statuses=tuple(chosen))
+    except Exception as exc:   # a bad value in the data should not take the page down
+        st.error(f"Could not build the PDF: {exc}")
+        return
+
+    st.download_button("📄 Download PDF report", pdf, file_name=f"helpdesk-report-{now:%Y-%m-%d}.pdf",
+                       mime="application/pdf", key="download_report", type="primary", width="stretch")
+    st.caption(f"{len(pdf) / 1024:.0f} KB · sections: {', '.join(sections)}")
+
+
 # ------------------------------------------------------------------ knowledge base
 
 def kb_cards(docs: list[dict]) -> str:
@@ -793,7 +849,9 @@ def login_view():
             employee_id = st.text_input("Employee ID", key="login_id", placeholder="E-1001")
             password = st.text_input("Password", type="password", key="login_password")
             submitted = st.form_submit_button("Sign in →", type="primary", width="stretch")
-        if submitted:
+        if submitted and not (employee_id.strip() and password):
+            st.error("Enter your Employee ID and password, or pick a demo account below.")
+        elif submitted:
             try:
                 result = api.login(employee_id.strip(), password)
             except api.ApiError as exc:
@@ -888,7 +946,7 @@ def main():
         reset_chat()
 
     view = sidebar(user, VIEWS_BY_ROLE[user["role"]])
-    {"Chat": chat_view, "Agent queue": agent_view, "Dashboard": dashboard_view,
+    {"Chat": chat_view, "Agent queue": agent_view, "Dashboard": dashboard_view, "Reports": reports_view,
      "Knowledge base": kb_view, "Account Management": accounts_view}[view](user)
 
 

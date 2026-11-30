@@ -24,8 +24,30 @@ def request(method: str, path: str, token: str | None = None, **kwargs):
             detail = response.json().get("detail", response.text)
         except ValueError:
             detail = response.text
-        raise ApiError(str(detail), response.status_code)
+        raise ApiError(_readable(detail), response.status_code)
     return response.json()
+
+
+FIELD_NAMES = {"employee_id": "Employee ID", "password": "Password", "new_password": "New password",
+               "message": "Message", "token": "Reset link"}
+
+
+def _readable(detail) -> str:
+    """FastAPI sends validation problems as a list of dicts. Turn them into one plain sentence."""
+    if not isinstance(detail, list):
+        return str(detail)
+    problems = []
+    for item in detail:
+        if not isinstance(item, dict):
+            problems.append(str(item))
+            continue
+        field = str((item.get("loc") or ["", "input"])[-1])
+        name = FIELD_NAMES.get(field, field.replace("_", " ").capitalize())
+        if item.get("type") in ("string_too_short", "missing"):
+            problems.append(f"{name} is required.")
+        else:
+            problems.append(f"{name}: {item.get('msg', 'invalid value')}.")
+    return " ".join(dict.fromkeys(problems)) or "The request was not valid."
 
 
 def login(employee_id, password):
