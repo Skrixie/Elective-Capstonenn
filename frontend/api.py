@@ -81,8 +81,15 @@ def chat(token, message, conversation_id=None):
     return request("POST", "/chat", token, json={"message": message, "conversation_id": conversation_id})
 
 
-def conversations(token, status=None):
-    return request("GET", "/conversations", token, params={"status": status} if status else None)
+def conversations(token, status=None, mine=False):
+    """Newest activity first. mine=True: staff get only their own chats (employees always do)."""
+    params = {k: v for k, v in (("status", status), ("mine", mine)) if v}
+    return request("GET", "/conversations", token, params=params or None)
+
+
+def rate_answer(token, message_id, helpful: bool):
+    """Thumbs up (True) or down (False) on an assistant answer. Voting again replaces the vote."""
+    return request("POST", f"/messages/{message_id}/feedback", token, json={"helpful": helpful})
 
 
 def conversation_messages(token, conversation_id):

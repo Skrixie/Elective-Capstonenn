@@ -17,9 +17,11 @@ SERIES = (37, 125, 224)         # single-series bars (dataviz reference blue, li
 PRIORITY_COLORS = {"P1": (220, 60, 61), "P2": (241, 138, 89), "P3": (242, 166, 0), "P4": (10, 172, 35)}
 TICKET_STATUSES = ("open", "in_progress", "resolved", "closed")
 INTENT_LABELS = {
-    "password_reset": "Password reset", "account_locked": "Account locked", "vpn_help": "VPN",
-    "access_request": "Access request", "hardware_request": "Hardware", "security_incident": "Security incident",
-    "policy_info": "Policy", "how_to": "How-to", "greeting": "Greeting", "out_of_scope": "Out of scope",
+    "password_reset": "Password reset", "account_locked": "Account locked", "mfa_setup": "MFA setup",
+    "mfa_lost": "Lost MFA device", "access_request": "Access request", "vpn_help": "VPN",
+    "network_email_help": "Wi-Fi and email", "device_help": "Device problem", "hardware_request": "Hardware",
+    "security_incident": "Security incident", "policy_info": "Policy", "human_request": "Asked for a person",
+    "out_of_scope": "Out of scope", "chitchat": "Small talk", "how_to": "How-to", "greeting": "Greeting",
 }
 
 

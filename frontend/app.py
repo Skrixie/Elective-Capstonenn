@@ -11,7 +11,7 @@ import api
 import report_pdf
 import ui
 
-st.set_page_config(page_title="CapstoneCompany IT Helpdesk", page_icon="🛠️", layout="wide")
+st.set_page_config(page_title="CapstoneCompany IT Helpdesk", page_icon=":material/support_agent:", layout="wide")
 ui.inject_css()
 
 # Shown under the login form so the demo is easy. Set SHOW_DEMO_LOGINS=0 to hide it.
@@ -59,72 +59,164 @@ def nice(name: str | None) -> str:
 
 
 # ------------------------------------------------------------------ chat
+#
+# A history item is one message on screen:
+#   {"role": "user"|"assistant", "sender": "user"|"assistant"|"agent", "content": str,
+#    "id": message id or None, "at": ISO time or None, "meta": {...} for assistant answers, "feedback": bool|None}
 
-def sources_caption(sources: list[dict]):
-    """The SOPs an answer came from, as clickable-looking chips. Plain text stays in the caption for screen readers."""
-    chips = "".join(f'<span class="chip src">📄 {escape(s["sop_id"])} · {escape(s["title"])}</span>' for s in sources)
-    st.caption(f'Sources: <span class="chip-row">{chips}</span>', unsafe_allow_html=True)
-
-
-def insight_chips(meta: dict):
-    """Intent, confidence, route and response time under an assistant answer."""
-    chips = []
-    if meta.get("intent"):
-        chips.append(f'<span class="chip">🎯 {escape(nice(meta["intent"]))}</span>')
-    if meta.get("confidence") is not None:
-        pct_value = max(0, min(100, round(float(meta["confidence"]) * 100)))
-        chips.append(f'<span class="chip">Confidence <span class="bar"><i style="width:{pct_value}%"></i></span> {pct_value}%</span>')
-    if meta.get("grounded"):
-        chips.append('<span class="chip">✅ Grounded in SOPs</span>')
-    if meta.get("tool"):
-        chips.append(f'<span class="chip">🛠️ {escape(meta["tool"].replace("_", " "))}</span>')
-    if meta.get("latency_ms"):
-        chips.append(f'<span class="chip">⚡ {meta["latency_ms"] / 1000:.1f}s</span>')
-    if chips:
-        st.html(f'<div class="chip-row">{"".join(chips)}</div>')
+LIST_POLL_SECONDS = float(os.getenv("LIST_POLL_SECONDS", "10"))   # how often the chat list checks for replies
 
 
-def render_message(item: dict):
-    with st.chat_message(item["role"]):
-        if item.get("label"):
-            st.caption(item["label"])
-        st.markdown(item["content"])
-        meta = item.get("meta")
-        if meta:
-            if meta.get("ticket_key"):
-                st.success(f"Ticket {meta['ticket_key']} created. An agent will pick it up.", icon="🎫")
-            if meta.get("sources"):
-                sources_caption(meta["sources"])
-            insight_chips(meta)
-            with st.expander("Details"):
-                st.json({k: meta[k] for k in ("intent", "confidence", "route", "tool", "tool_source", "grounded",
-                                              "guardrail_flags", "latency_ms") if k in meta})
+@st.cache_data(ttl=600, show_spinner=False)
+def sop_text(_token: str, sop_id: str) -> str:
+    """SOP text for the source preview. Cached: the same SOPs come up again and again."""
+    return api.kb_doc(_token, sop_id)["text"]
+
+
+def item_from_message(m: dict) -> dict:
+    sender = m["sender"]
+    item = {"role": "user" if sender == "user" else "assistant", "sender": sender, "content": m["content"],
+            "id": m.get("id"), "at": m.get("created_at"), "feedback": m.get("feedback")}
+    if sender == "agent":
+        item["label"] = "Human agent"
+    if sender == "assistant":
+        sources = m.get("sources") or []
+        item["meta"] = {"sources": sources, "latency_ms": m.get("latency_ms"), "intent": m.get("intent"),
+                        "grounded": bool(sources), "message_id": m.get("id")}
+    return item
 
 
 def load_conversation(token: str, conversation_id: int):
     data = api.conversation_messages(token, conversation_id)
-    history = []
-    for m in data["messages"]:
-        if m["sender"] == "user":
-            history.append({"role": "user", "content": m["content"]})
-        else:
-            label = "Human agent" if m["sender"] == "agent" else None
-            history.append({"role": "assistant", "content": m["content"], "label": label})
-    st.session_state.history = history
+    st.session_state.history = [item_from_message(m) for m in data["messages"]]
     st.session_state.conversation_id = conversation_id
+    st.session_state.conversation_status = data["status"]
     st.session_state.pending = False
     st.session_state.agent_handling = data["status"] == "escalated"
+    ids = [m.get("id") or 0 for m in data["messages"]]
+    st.session_state.setdefault("seen", {})[conversation_id] = max(ids, default=0)   # opening a chat reads it
 
 
 def reset_chat():
     st.session_state.history, st.session_state.conversation_id = [], None
     st.session_state.pending, st.session_state.agent_handling = False, False
+    st.session_state.conversation_status = None
+
+
+def meta_line(item: dict, answered: bool, waiting_for_agent: bool) -> str:
+    """The small grey line under a message: who, when, and its state."""
+    parts = []
+    sender = item.get("sender", "user" if item["role"] == "user" else "assistant")
+    when = ui.clock(item.get("at"))
+    if sender == "user":
+        parts.append("<b>You</b>")
+        if when:
+            parts.append(when)
+        if waiting_for_agent:
+            parts.append('<span class="wait">● Waiting for an agent</span>')
+        elif answered:
+            parts.append('<span class="ok">✓✓ Answered</span>')
+        else:
+            parts.append("✓ Sent")
+    elif sender == "agent":
+        parts.append("<b>Human agent</b>")
+        if when:
+            parts.append(when)
+    else:
+        meta = item.get("meta") or {}
+        parts.append("<b>Assistant</b>")
+        if when:
+            parts.append(when)
+        if meta.get("latency_ms"):
+            parts.append(f"replied in {meta['latency_ms'] / 1000:.1f}s")
+        if meta.get("intent") and meta["intent"] not in ("chitchat",):
+            parts.append(escape(nice(meta["intent"])))
+        if meta.get("grounded"):
+            parts.append('<span class="ok">✓ From company SOPs</span>')
+    return f'<div class="msg-meta">{" · ".join(parts)}</div>'
+
+
+def sources_row(token: str, sources: list[dict], key: str):
+    """One small button per SOP the answer came from. Clicking it shows the SOP itself."""
+    st.html('<div class="label-sm">Sources</div>')
+    cols = st.columns(len(sources[:4]) + 1)
+    for i, s in enumerate(sources[:4]):
+        with cols[i].popover(f"{s['sop_id']} · {s['title']}", icon=":material/description:"):
+            st.caption(f"{s['sop_id']} · {s['title']}")
+            try:
+                st.markdown(sop_text(token, s["sop_id"]))
+            except api.ApiError as exc:
+                show_error(exc)
+
+
+def answer_actions(token: str, item: dict, idx: int):
+    """Thumbs up or down on one answer, saved to the backend, plus the technical details."""
+    meta = item.get("meta") or {}
+    mid = meta.get("message_id") or item.get("id")
+    up, down, details, _ = st.columns([0.6, 0.6, 1.2, 6], gap="small")
+    if mid:
+        vote = item.get("feedback")
+        if up.button("👍" if vote is not True else "👍 ✓", key=f"rate_up_{mid}_{idx}", type="tertiary", help="Helpful"):
+            rate(token, item, mid, True)
+        if down.button("👎" if vote is not False else "👎 ✓", key=f"rate_down_{mid}_{idx}", type="tertiary", help="Not helpful"):
+            rate(token, item, mid, False)
+    with details.popover("Details", type="tertiary"):
+        st.json({k: meta[k] for k in ("intent", "confidence", "route", "tool", "tool_source", "grounded",
+                                      "guardrail_flags", "latency_ms") if k in meta})
+
+
+def rate(token: str, item: dict, mid: int, helpful: bool):
+    try:
+        api.rate_answer(token, mid, helpful)
+    except api.ApiError as exc:
+        show_error(exc)
+        return
+    item["feedback"] = helpful
+    st.toast("Thanks for the feedback." if helpful else "Thanks. We'll use this to improve the answers.")
+    st.rerun()
+
+
+def related_row(item: dict) -> str | None:
+    """Other SOPs the search found, offered as one-click follow-up questions. Returns the picked question."""
+    related = (item.get("meta") or {}).get("related") or []
+    if not related:
+        return None
+    st.html('<div class="label-sm">Related</div>')
+    picked = None
+    cols = st.columns(min(len(related), 3))
+    for i, r in enumerate(related):
+        if cols[i % len(cols)].button(r["title"], key=f"rel_{item.get('id') or 'x'}_{len(st.session_state.history)}_{i}", width="stretch"):
+            picked = f"Tell me about {r['title']}"
+    return picked
+
+
+def render_message(token: str, item: dict, idx: int, answered: bool, waiting: bool, last: bool) -> str | None:
+    picked = None
+    avatar = ":material/support_agent:" if item.get("sender") == "agent" else None   # a person, not the bot
+    with st.chat_message(item["role"], avatar=avatar):
+        if item.get("label"):
+            st.caption(item["label"])
+        st.markdown(item["content"])
+        st.html(meta_line(item, answered, waiting))
+        meta = item.get("meta")
+        if meta and item.get("sender", "assistant") == "assistant":
+            if meta.get("ticket_key"):
+                st.success(f"Ticket {meta['ticket_key']} created. An agent will pick it up.", icon=":material/confirmation_number:")
+            if meta.get("sources"):
+                sources_row(token, meta["sources"], key=str(item.get("id") or idx))
+            answer_actions(token, item, idx)
+            if last:
+                picked = related_row(item)
+    return picked
 
 
 def send(token: str, text: str):
-    st.session_state.history.append({"role": "user", "content": text})
+    now = datetime.now().astimezone().isoformat()
+    user_item = {"role": "user", "sender": "user", "content": text, "at": now}
+    st.session_state.history.append(user_item)
     with st.chat_message("user"):
         st.markdown(text)
+        st.html(meta_line(user_item, answered=False, waiting_for_agent=False))
     with st.chat_message("assistant"):
         typing = st.empty()
         typing.html(ui.TYPING)
@@ -138,18 +230,20 @@ def send(token: str, text: str):
         st.session_state.conversation_id = resp["conversation_id"]
         st.session_state.pending = resp["pending_confirmation"]
         st.session_state.agent_handling = bool(resp.get("agent_handling"))
+        if resp.get("escalated") or resp.get("agent_handling"):
+            st.session_state.conversation_status = "escalated"
         if resp.get("agent_handling"):
-            st.info("A human agent is handling this chat. They will reply here.", icon="🧑‍💻")
+            st.info("A human agent is handling this chat. They will reply here.", icon=":material/support_agent:")
             return True
         if STREAM_DELAY > 0:
             st.write_stream(typewriter(resp["reply"]))
         else:
             st.markdown(resp["reply"])
-        if resp.get("ticket_key"):
-            st.success(f"Ticket {resp['ticket_key']} created. An agent will pick it up.", icon="🎫")
-        if resp["sources"]:
-            sources_caption(resp["sources"])
-    st.session_state.history.append({"role": "assistant", "content": resp["reply"], "meta": resp})
+    st.session_state.history.append({
+        "role": "assistant", "sender": "assistant", "content": resp["reply"], "id": resp.get("message_id"),
+        "at": datetime.now().astimezone().isoformat(), "feedback": None, "meta": resp})
+    if resp.get("message_id"):
+        st.session_state.setdefault("seen", {})[resp["conversation_id"]] = resp["message_id"]
     return True
 
 
@@ -165,16 +259,15 @@ def transcript(user: dict) -> str:
     return "\n".join(lines)
 
 
-def welcome(token: str) -> str | None:
+def welcome() -> str | None:
     """Empty-chat screen: a greeting and one-click suggestions. Returns the picked suggestion, if any."""
-    st.html(f'<div class="welcome"><div class="float" style="display:inline-block">{ui.logo(96)}</div>'
-            '<h3>How can I help today?</h3>'
-            '<p>Ask about passwords, VPN, Wi-Fi, email, printers or security. I answer from company SOPs, '
-            'reset passwords and open tickets for you.</p></div>')
+    st.html(f'<div class="welcome">{ui.logo(44)}<h3>How can I help?</h3>'
+            '<p>Ask about passwords, VPN, Wi-Fi, email, printers or security. Answers come from company '
+            'procedures, and I can reset your password or open a ticket.</p></div>')
     picked = None
     cols = st.columns(3)
-    for i, (icon, text) in enumerate(SUGGESTIONS):
-        if cols[i % 3].button(f"{icon}  {text}", key=f"suggest_{i}", width="stretch"):
+    for i, (_icon, text) in enumerate(SUGGESTIONS):
+        if cols[i % 3].button(text, key=f"suggest_{i}", width="stretch"):
             picked = text
     return picked
 
@@ -183,7 +276,7 @@ def last_answer_meta() -> dict | None:
     if not st.session_state.history:
         return None
     last = st.session_state.history[-1]
-    return last.get("meta") if last["role"] == "assistant" else None
+    return last.get("meta") if last["role"] == "assistant" and last.get("sender", "assistant") == "assistant" else None
 
 
 @st.fragment(run_every=POLL_SECONDS)
@@ -200,72 +293,161 @@ def agent_reply_watcher(token: str):
     on_screen = sum(1 for item in st.session_state.history if item.get("label") == "Human agent")
     from_agent = sum(1 for m in data["messages"] if m["sender"] == "agent")
     if from_agent > on_screen or data["status"] != "escalated":
+        if from_agent > on_screen:
+            st.toast("A human agent replied.", icon=":material/support_agent:")
         load_conversation(token, cid)
         st.rerun()
+
+
+# ---- the chat list in the sidebar
+
+def conversation_state(c: dict) -> tuple[str, str]:
+    """(label, colour) for the chat list: who answered last, or what the chat is waiting for."""
+    last = c.get("last_sender")
+    if c.get("status") == "resolved":
+        return "Resolved", "#0a8f1f"
+    if c.get("status") == "escalated":
+        if last == "agent":
+            return "Agent replied", "#4f46e5"
+        return "Waiting for agent", "#b45309"
+    if last == "assistant":
+        return "AI replied", "#257de0"
+    if last == "agent":
+        return "Agent replied", "#4f46e5"
+    if last == "user":
+        return "No reply yet", "#a1a1aa"
+    return "Empty", "#a1a1aa"
+
+
+def is_unread(c: dict, seen: dict, current: int | None) -> bool:
+    return (c["id"] != current and c.get("last_sender") in ("assistant", "agent")
+            and (c.get("last_message_id") or 0) > seen.get(c["id"], 0))
+
+
+@st.fragment(run_every=LIST_POLL_SECONDS)
+def conversation_list(token: str, staff: bool):
+    """Past chats with what happened last. Checks by itself, so a reply in another chat shows up as 'New'."""
+    try:
+        convs = api.conversations(token, mine=staff)
+    except api.ApiError:
+        convs = []
+    seen = st.session_state.get("seen")
+    if seen is None:   # first look this session: everything already there counts as read
+        seen = st.session_state.seen = {c["id"]: c.get("last_message_id") or 0 for c in convs}
+    current = st.session_state.get("conversation_id")
+    notified = st.session_state.setdefault("notified", set())
+
+    query = st.text_input("Search chats", key="conv_search", placeholder="Search chats", label_visibility="collapsed")
+    shown = [c for c in convs if not query or query.lower() in (c.get("preview") or "").lower()]
+    unread = [c for c in convs if is_unread(c, seen, current)]
+    st.caption(f"{len(unread)} new repl{'y' if len(unread) == 1 else 'ies'}" if unread else
+               (f"{len(convs)} chat{'s' if len(convs) != 1 else ''}" if convs else "No chats yet"))
+
+    for c in unread:   # one toast per new reply
+        marker = (c["id"], c.get("last_message_id"))
+        if marker not in notified:
+            notified.add(marker)
+            who = "An agent" if c.get("last_sender") == "agent" else "The assistant"
+            st.toast(f"{who} replied: {c.get('preview') or 'chat'}", icon=":material/mark_chat_unread:")
+
+    for c in shown[:30]:
+        label, color = conversation_state(c)
+        new = is_unread(c, seen, current)
+        with st.container(key=f"convrow_{c['id']}"):
+            title = c.get("preview") or "New chat"
+            if st.button(("**" + title + "**") if new else title, key=f"conv_{c['id']}", width="stretch",
+                         help=f"#{c['id']} · {label}" + (f" · {c['ticket_key']}" if c.get("ticket_key") else "")):
+                load_conversation(token, c["id"])
+                st.rerun()
+            st.html(f'<div class="conv-meta{" conv-active" if c["id"] == current else ""}">'
+                    f'<span class="dot" style="background:{color}"></span>{escape(label)}'
+                    + (' <span class="new">New</span>' if new else "")
+                    + f'<span class="when">{escape(ui.ago(c.get("last_message_at") or c.get("started_at")))}</span></div>')
+
+
+def chat_header(user: dict):
+    cid = st.session_state.conversation_id
+    status = st.session_state.get("conversation_status")
+    first = next((i["content"] for i in st.session_state.history if i["role"] == "user"), None)
+    left, right = st.columns([5, 1.4], vertical_alignment="center")
+    if cid is None:
+        left.html('<div class="chat-head">New chat</div>')
+    else:
+        title = escape((first or "Chat")[:70])
+        badge = ui.status_badge(status) if status else ""
+        left.html(f'<div class="chat-head"><span>#{cid} · {title}</span>{badge}</div>')
+    if st.session_state.history:
+        right.download_button("Transcript", transcript(user), file_name="helpdesk-chat.md", mime="text/markdown",
+                              key="download_chat", icon=":material/download:", width="stretch")
 
 
 def chat_view(user: dict):
     token = user["token"]
     for key, default in (("history", []), ("conversation_id", None), ("pending", False),
-                         ("agent_handling", False)):
+                         ("agent_handling", False), ("conversation_status", None)):
         st.session_state.setdefault(key, default)
 
     st.title("IT Helpdesk Assistant")
-    ui.subtitle("Answers from CapstoneCompany SOPs, with sources. Password resets and tickets in one chat.")
 
     with st.sidebar:
-        st.subheader("Conversations")
-        if st.button("✨ New chat", key="new_chat", width="stretch"):
+        st.divider()
+        if st.button("New chat", key="new_chat", width="stretch", icon=":material/edit_square:"):
             reset_chat()
             st.rerun()
-        try:
-            convs = api.conversations(token) if user["role"] == "employee" else []
-        except api.ApiError:
-            convs = []
-        if convs:
-            labels = {f"#{c['id']} · {c['status']} · {c['preview'] or '(empty)'}": c["id"] for c in convs}
-            choice = st.selectbox("Open an earlier chat", ["—"] + list(labels), key="conv_picker")
-            if choice != "—" and labels[choice] != st.session_state.conversation_id:
-                load_conversation(token, labels[choice])
-                st.rerun()
-        if st.session_state.history:
-            st.download_button("⬇️ Download transcript", transcript(user), file_name="helpdesk-chat.md",
-                               mime="text/markdown", key="download_chat", width="stretch")
+        conversation_list(token, staff=user["role"] != "employee")
+
+    chat_header(user)
 
     quick = None
     if not st.session_state.history:
-        quick = welcome(token)
+        quick = welcome()
 
-    for item in st.session_state.history:
-        render_message(item)
+    history = st.session_state.history
+    agent_waiting = st.session_state.agent_handling and not any(i.get("sender") == "agent" for i in history)
+    for idx, item in enumerate(history):
+        later = history[idx + 1:]
+        answered = any(i["role"] == "assistant" for i in later)
+        waiting = item["role"] == "user" and not answered and st.session_state.get("conversation_status") == "escalated"
+        picked = render_message(token, item, idx, answered, waiting,
+                                last=idx == len(history) - 1 and st.session_state.get("conversation_status") != "escalated")
+        quick = quick or picked
 
+    escalated = st.session_state.get("conversation_status") == "escalated"
+    if escalated and not st.session_state.agent_handling:
+        ticket = next((i["meta"].get("ticket_key") for i in reversed(history) if (i.get("meta") or {}).get("ticket_key")), None)
+        st.html('<div class="banner"><span class="live"></span>Waiting for a human agent'
+                + (f" · ticket {escape(ticket)}" if ticket else "")
+                + '. Their reply will appear here, and the chat list marks it as new.</div>')
     if st.session_state.agent_handling:
-        st.info("A human agent is handling this chat.", icon="🧑‍💻")
-        if st.button("🔄 Check for agent replies", key="refresh_chat"):
+        st.info("A human agent is handling this chat. Their replies appear here as soon as they write."
+                if not agent_waiting else
+                "A human agent is handling this chat. You'll see their reply here; there's no need to refresh.",
+                icon=":material/support_agent:")
+        if st.button("Check for agent replies", key="refresh_chat", icon=":material/refresh:", type="tertiary"):
             load_conversation(token, st.session_state.conversation_id)
             st.rerun()
         agent_reply_watcher(token)   # also checks by itself every few seconds
 
     if st.session_state.pending:
         yes_col, no_col, _ = st.columns([1, 1, 4])
-        if yes_col.button("✅ Yes, go ahead", key="quick_yes", type="primary"):
+        if yes_col.button("Yes, go ahead", key="quick_yes", type="primary", width="stretch"):
             quick = "yes"
-        if no_col.button("✖️ No, cancel", key="quick_no"):
+        if no_col.button("No, cancel", key="quick_no", width="stretch"):
             quick = "no"
     else:
         meta = last_answer_meta()
-        if meta and meta.get("grounded") and not st.session_state.agent_handling:
-            st.caption("Did this solve your problem?")
+        if meta and meta.get("grounded") and not st.session_state.agent_handling and not escalated:
+            st.html('<div class="label-sm">Did this solve your problem?</div>')
             good, bad, _ = st.columns([1, 1, 3])
-            if good.button("👍 That fixed it", key="fb_yes", width="stretch"):
+            if good.button("Yes, it's fixed", key="fb_yes", width="stretch", icon=":material/check:"):
                 quick = RESOLVED_TEXT
-            if bad.button("👎 Still not working", key="fb_no", width="stretch"):
+            if bad.button("Still not working", key="fb_no", width="stretch", icon=":material/close:"):
                 quick = UNRESOLVED_TEXT
 
     prompt = st.chat_input("Describe your IT problem…")
     text = prompt or quick
     if text and send(token, text):
-        st.rerun()   # redraw so the Yes and No buttons match the new state
+        st.rerun()   # redraw so the buttons and indicators match the new state
 
 
 # ------------------------------------------------------------------ agent queue
@@ -298,11 +480,15 @@ def conversation_panel(token: str, cid: int):
         data = api.conversation_messages(token, cid)
     except api.ApiError as exc:
         return show_error(exc)
+    names = {"user": "Employee", "assistant": "Assistant", "agent": "Agent"}
     for m in data["messages"]:
         role = "user" if m["sender"] == "user" else "assistant"
-        with st.chat_message(role):
-            st.caption({"user": "Employee", "assistant": "Assistant", "agent": "Agent"}.get(m["sender"], m["sender"]))
+        with st.chat_message(role, avatar=":material/support_agent:" if m["sender"] == "agent" else None):
+            st.caption(names.get(m["sender"], m["sender"]))
             st.markdown(m["content"])
+            st.html(f'<div class="msg-meta">{escape(ui.clock(m.get("created_at")))}</div>')
+    if data["messages"] and data["messages"][-1]["sender"] == "user" and data["status"] == "escalated":
+        st.html('<div class="banner"><span class="live"></span>The employee is waiting for your reply.</div>')
 
 
 def agent_view(user: dict):
@@ -314,7 +500,7 @@ def agent_view(user: dict):
     # "active" is the default, so a ticket does not vanish from the list the moment you claim it
     status = left.selectbox("Show tickets", ["active", "open", "in_progress", "resolved", "closed", "all"],
                             key="ticket_filter")
-    if right.button("🔄 Refresh", key="refresh_queue", width="stretch"):
+    if right.button("Refresh", key="refresh_queue", width="stretch", icon=":material/refresh:"):
         st.rerun()
 
     try:
@@ -322,12 +508,21 @@ def agent_view(user: dict):
     except api.ApiError as exc:
         return show_error(exc)
 
+    try:   # who wrote last in each ticket's chat: the employee means it is the agent's turn
+        chats = {c["id"]: c for c in api.conversations(token)}
+    except api.ApiError:
+        chats = {}
+    for t in all_rows:   # only escalated chats take agent replies, so only those can wait for one
+        chat = chats.get(t.get("conversation_id")) or {}
+        t["needs_reply"] = (t["status"] in ("open", "in_progress") and chat.get("status") == "escalated"
+                            and chat.get("last_sender") == "user")
+
     active = [t for t in all_rows if t["status"] in ("open", "in_progress")]
     st.html(ui.stat_cards([
-        ("📥", "Open", sum(t["status"] == "open" for t in all_rows)),
-        ("⏳", "In progress", sum(t["status"] == "in_progress" for t in all_rows)),
-        ("🚨", "Urgent (P1–P2)", sum(t["priority"] in ("P1", "P2") for t in active)),
-        ("🙋", "Unassigned", sum(not t.get("assigned_to") for t in active)),
+        ("", "Needs a reply", sum(t["needs_reply"] for t in active)),
+        ("", "Urgent (P1–P2)", sum(t["priority"] in ("P1", "P2") for t in active)),
+        ("", "Unassigned", sum(not t.get("assigned_to") for t in active)),
+        ("", "In progress", sum(t["status"] == "in_progress" for t in all_rows)),
     ]))
 
     if status == "active":
@@ -338,11 +533,13 @@ def agent_view(user: dict):
         rows = list(all_rows)
     rows.sort(key=lambda t: (PRIORITY_ORDER.get(t["priority"], 9), t["id"]))
     if not rows:
-        st.info("No tickets with this status. Nice work! 🎉")
+        st.info("No tickets with this status.")
         return
 
-    table = pd.DataFrame(rows)[["ticket_key", "priority", "title", "requester", "status", "assigned_to"]]
+    table = pd.DataFrame(rows)[["ticket_key", "priority", "title", "requester", "status", "assigned_to", "needs_reply"]]
+    table["needs_reply"] = table["needs_reply"].map({True: "● Needs reply", False: ""})
     st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "needs_reply": st.column_config.TextColumn("Chat", width="small"),
         "ticket_key": st.column_config.TextColumn("Ticket", width="small"),
         "priority": st.column_config.TextColumn("Priority", width="small"),
         "title": st.column_config.TextColumn("Title", width="large"),
@@ -355,16 +552,16 @@ def agent_view(user: dict):
 
     buttons = st.columns(4)
     try:
-        if buttons[0].button("🙋 Assign to me", key="assign_me", width="stretch"):
+        if buttons[0].button("Assign to me", key="assign_me", width="stretch"):
             api.update_ticket(token, ticket["id"], assign_to_me=True)
             st.rerun()
-        if buttons[1].button("✅ Resolve", key="resolve", width="stretch", type="primary"):
+        if buttons[1].button("Resolve", key="resolve", width="stretch", type="primary"):
             api.update_ticket(token, ticket["id"], status="resolved")
             st.rerun()
-        if buttons[2].button("🔒 Close", key="close", width="stretch"):
+        if buttons[2].button("Close", key="close", width="stretch"):
             api.update_ticket(token, ticket["id"], status="closed")
             st.rerun()
-        if buttons[3].button("↩️ Reopen", key="reopen", width="stretch"):
+        if buttons[3].button("Reopen", key="reopen", width="stretch"):
             api.update_ticket(token, ticket["id"], status="in_progress")
             st.rerun()
     except api.ApiError as exc:
@@ -374,12 +571,12 @@ def agent_view(user: dict):
     if cid is None:
         return st.caption("This ticket has no chat.")
 
-    st.subheader("💬 Conversation")
+    st.subheader("Conversation")
     conversation_panel(token, cid)
 
     with st.form(f"reply_{cid}", clear_on_submit=True):
         reply = st.text_area("Reply to the employee", key=f"reply_text_{cid}", placeholder="Type your reply…")
-        if st.form_submit_button("📨 Send reply", type="primary") and reply.strip():
+        if st.form_submit_button("Send reply", type="primary") and reply.strip():
             try:
                 api.agent_reply(token, cid, reply.strip())
                 st.rerun()
@@ -440,21 +637,24 @@ def bar_chart(series: dict, label: str, colors: dict | None = None, sort_desc: b
 
 
 def section(title: str):
-    st.markdown(f"#### {title}")
+    st.subheader(title, anchor=False)
 
 
 def dashboard_view(user: dict):
     token = user["token"]
     st.title("Dashboard")
     ui.subtitle("How the assistant is doing: deflection, escalations, speed and safety.")
-    if st.button("🔄 Refresh", key="refresh_dashboard"):
+    if st.button("Refresh", key="refresh_dashboard", icon=":material/refresh:"):
         st.rerun()
     try:
         m = api.metrics(token)
     except api.ApiError as exc:
         return show_error(exc)
 
-    a, b, c, d = st.columns(4)
+    fb = m.get("answer_feedback") or {}
+    a, b, c, d, hf = st.columns(5)
+    hf.metric("Helpful answers", pct(fb.get("helpful_rate")),
+              help=f"Thumbs up on answers: {fb.get('helpful', 0)} up, {fb.get('not_helpful', 0)} down.")
     a.metric("Conversations", m["conversations"])
     b.metric("Ticket deflection", pct(m["deflection_rate"]),
              help="Chats the assistant resolved: the user said thanks and no ticket or agent was needed.")
@@ -462,7 +662,8 @@ def dashboard_view(user: dict):
     d.metric("MTTR (minutes)", "n/a" if m["mttr_minutes"] is None else m["mttr_minutes"],
              help="Mean time from ticket creation to resolution.")
 
-    e, f, g, h = st.columns(4)
+    e, f, g, h, rated = st.columns(5)
+    rated.metric("Answers rated", fb.get("helpful", 0) + fb.get("not_helpful", 0))
     lat = m["latency_ms"]
     e.metric("Avg latency (ms)", lat["avg"] if lat["avg"] is not None else "n/a")
     f.metric("p95 latency (ms)", lat["p95"] if lat["p95"] is not None else "n/a")
@@ -472,13 +673,13 @@ def dashboard_view(user: dict):
     left, right = st.columns(2, gap="large")
     with left:
         with st.container(border=True):
-            section("📈 Messages per day")
+            section("Messages per day")
             if m["messages_per_day"]:
                 messages_chart(m["messages_per_day"])
             else:
                 st.caption("No messages yet.")
         with st.container(border=True):
-            section("🚦 Tickets by priority")
+            section("Tickets by priority")
             if m["tickets"]["by_priority"]:
                 by_priority = {p: m["tickets"]["by_priority"][p] for p in sorted(m["tickets"]["by_priority"])}
                 bar_chart(by_priority, "Priority", colors={p: ui.PRIORITY_COLORS.get(p, ui.SERIES) for p in by_priority},
@@ -487,19 +688,19 @@ def dashboard_view(user: dict):
                 st.caption("No tickets yet.")
     with right:
         with st.container(border=True):
-            section("🎯 What people ask about")
+            section("What people ask about")
             if m["intents"]:
                 bar_chart(m["intents"], "Intent")
             else:
                 st.caption("No messages yet.")
         with st.container(border=True):
-            section("🛠️ Tool calls")
+            section("Tool calls")
             if m["tool_calls"]:
                 st.dataframe(pd.DataFrame(m["tool_calls"]), hide_index=True, width="stretch")
             else:
                 st.caption("No tool calls yet.")
 
-    section("🧾 Latest audit log")
+    section("Latest audit log")
     try:
         logs = api.audit_logs(token, 30)
         if logs:
@@ -508,7 +709,7 @@ def dashboard_view(user: dict):
     except api.ApiError as exc:
         show_error(exc)
 
-    with st.expander("📬 Mock email outbox (demo)"):
+    with st.expander("Mock email outbox (demo)"):
         st.caption("The email service is mocked. Password reset links appear here instead of in a real inbox.")
         try:
             mails = api.outbox(token)
@@ -539,7 +740,7 @@ def reports_view(user: dict):
         return show_error(exc)
 
     with st.container(border=True):
-        st.markdown("#### 🧩 What to include")
+        st.subheader("What to include", anchor=False)
         sections = st.multiselect("Sections", list(report_pdf.ALL_SECTIONS), default=list(report_pdf.ALL_SECTIONS),
                                   key="report_sections")
         left, right = st.columns(2)
@@ -558,10 +759,10 @@ def reports_view(user: dict):
     chosen = [STATUS_CHOICES[s] for s in statuses]
     listed = sum(t["status"] in chosen for t in tickets)
     st.html(ui.stat_cards([
-        ("📑", "Sections", len(sections)),
-        ("💬", "Conversations", m["conversations"]),
-        ("🎫", "Tickets listed", listed if "Tickets" in sections else 0),
-        ("🧾", "Audit entries", len(logs)),
+        ("", "Sections", len(sections)),
+        ("", "Conversations", m["conversations"]),
+        ("", "Tickets listed", listed if "Tickets" in sections else 0),
+        ("", "Audit entries", len(logs)),
     ]))
 
     if not sections:
@@ -576,7 +777,7 @@ def reports_view(user: dict):
         st.error(f"Could not build the PDF: {exc}")
         return
 
-    st.download_button("📄 Download PDF report", pdf, file_name=f"helpdesk-report-{now:%Y-%m-%d}.pdf",
+    st.download_button("Download PDF report", pdf, file_name=f"helpdesk-report-{now:%Y-%m-%d}.pdf",
                        mime="application/pdf", key="download_report", type="primary", width="stretch")
     st.caption(f"{len(pdf) / 1024:.0f} KB · sections: {', '.join(sections)}")
 
@@ -594,17 +795,17 @@ def kb_cards(docs: list[dict]) -> str:
     return f'<div class="kb-grid">{"".join(cells)}</div>'
 
 
-NEW_CATEGORY = "➕ New category…"
+NEW_CATEGORY = "New category…"
 SOP_TEMPLATE = "Steps:\n1. \n2. \n\nNotes:\n- "
 
 
 def show_sop_result(result: dict, verb: str):
     """Tell the admin what happened, including the case where the file was saved but not indexed."""
     if result.get("indexed"):
-        st.success(f"{verb} {result['sop_id']} · {result['title']}. It is indexed, so the assistant can use it now.", icon="✅")
+        st.success(f"{verb} {result['sop_id']} · {result['title']}. It is indexed, so the assistant can use it now.", icon=":material/check_circle:")
     else:
         st.warning(f"{verb} {result['sop_id']} · {result['title']}. "
-                   f"{result.get('warning', 'It is not indexed yet. Click Re-index.')}", icon="⚠️")
+                   f"{result.get('warning', 'It is not indexed yet. Click Re-index.')}", icon=":material/warning:")
 
 
 def add_sop_form(token: str, categories: list[str]):
@@ -612,7 +813,7 @@ def add_sop_form(token: str, categories: list[str]):
     notice = st.session_state.pop("sop_added", None)
     if notice:
         show_sop_result(notice, "Added")
-    with st.expander("➕ Add a new SOP", expanded=False):
+    with st.expander("Add a new SOP", expanded=False, icon=":material/add:"):
         title = st.text_input("Title", key=f"sop_title_{n}", max_chars=150, placeholder="Zebra Badge Printer Offline")
         pick = st.selectbox("Category", categories + [NEW_CATEGORY], key=f"sop_cat_{n}")
         category = pick
@@ -645,7 +846,7 @@ def edit_sop_box(token: str, sop_id: str, text: str):
     notice = st.session_state.pop("sop_edited", None)
     if notice:
         show_sop_result(notice, "Saved")
-    with st.expander(f"✏️ Edit {sop_id}", expanded=False):
+    with st.expander(f"Edit {sop_id}", expanded=False, icon=":material/edit:"):
         st.caption(f"Keep the first line (the title, starting with #) and the line 'SOP ID: {sop_id}'. "
                    "Saving re-indexes this SOP.")
         edited = st.text_area("SOP text", value=text, height=360, key=f"sop_edit_{sop_id}")
@@ -656,6 +857,7 @@ def edit_sop_box(token: str, sop_id: str, text: str):
             try:
                 with st.spinner("Saving and indexing..."):
                     saved = api.kb_update(token, sop_id, edited)
+                    sop_text.clear()   # the chat's source preview must show the new text
             except api.ApiError as exc:
                 return show_error(exc)
             st.session_state["sop_edited"] = saved
@@ -664,7 +866,7 @@ def edit_sop_box(token: str, sop_id: str, text: str):
 
 
 def delete_sop_box(token: str, sop_id: str):
-    with st.expander(f"🗑️ Delete {sop_id}", expanded=False):
+    with st.expander(f"Delete {sop_id}", expanded=False, icon=":material/delete:"):
         try:
             refs = api.kb_references(token, sop_id)["referenced_by"]
         except api.ApiError as exc:
@@ -673,13 +875,14 @@ def delete_sop_box(token: str, sop_id: str):
                    "Past chats that cited it keep their history.")
         if refs:
             st.warning("These SOPs still mention " + sop_id + ": "
-                       + ", ".join(r["sop_id"] for r in refs) + ". Edit them after deleting.", icon="⚠️")
-        st.warning("Test questions in your evaluation set that expect this SOP will fail after it is gone.", icon="🧪")
+                       + ", ".join(r["sop_id"] for r in refs) + ". Edit them after deleting.", icon=":material/warning:")
+        st.warning("Test questions in your evaluation set that expect this SOP will fail after it is gone.", icon=":material/science:")
         sure = st.checkbox(f"I understand that the assistant will stop using {sop_id}", key=f"sop_del_ok_{sop_id}")
         if st.button("Delete SOP", key=f"sop_del_{sop_id}", disabled=not sure, type="primary"):
             try:
                 with st.spinner("Deleting..."):
                     done = api.kb_delete(token, sop_id)
+                    sop_text.clear()
             except api.ApiError as exc:
                 return show_error(exc)
             st.session_state["sop_deleted"] = done
@@ -699,15 +902,15 @@ def kb_view(user: dict):
     pending = sum(1 for d in docs if not d["indexed_at"])
     gone = st.session_state.pop("sop_deleted", None)
     if gone:
-        st.success(f"Deleted {gone['sop_id']} · {gone['title']}. A copy is kept as {gone['archived_as']}.", icon="🗑️")
+        st.success(f"Deleted {gone['sop_id']} · {gone['title']}. A copy is kept as {gone['archived_as']}.", icon=":material/delete:")
         if gone.get("warning"):
-            st.warning(gone["warning"], icon="⚠️")
+            st.warning(gone["warning"], icon=":material/warning:")
     st.caption(f"{len(docs)} SOPs, {pending} not indexed yet.")
     if user["role"] == "admin":
         add_sop_form(token, sorted({d.get("category") or "Other" for d in docs}))
 
     search_col, cat_col = st.columns([2, 1])
-    query = search_col.text_input("Search SOPs", key="kb_search", placeholder="🔎  Search by ID or title…")
+    query = search_col.text_input("Search SOPs", key="kb_search", placeholder="Search by ID or title…")
     categories = sorted({d.get("category") or "Other" for d in docs})
     category = cat_col.selectbox("Category", ["All"] + categories, key="kb_category")
     shown = [d for d in docs
@@ -719,16 +922,16 @@ def kb_view(user: dict):
         st.info("No SOP matches that search.")
 
     col1, col2, _ = st.columns([1, 1, 2])
-    if col1.button("⚡ Re-index changed SOPs", key="reindex", width="stretch", type="primary"):
+    if col1.button("Re-index changed SOPs", key="reindex", width="stretch", type="primary"):
         try:
             with st.spinner("Indexing..."):
-                st.success(index_summary(api.kb_reindex(token)), icon="✅")
+                st.success(index_summary(api.kb_reindex(token)), icon=":material/check_circle:")
         except api.ApiError as exc:
             show_error(exc)
-    if col2.button("♻️ Rebuild everything", key="reindex_force", width="stretch"):
+    if col2.button("Rebuild everything", key="reindex_force", width="stretch"):
         try:
             with st.spinner("Indexing..."):
-                st.success(index_summary(api.kb_reindex(token, force=True)), icon="✅")
+                st.success(index_summary(api.kb_reindex(token, force=True)), icon=":material/check_circle:")
         except api.ApiError as exc:
             show_error(exc)
 
@@ -753,7 +956,7 @@ def accounts_view(user: dict):
 
     notice = st.session_state.pop("account_created", None)
     if notice:
-        st.success(notice, icon="✅")
+        st.success(notice, icon=":material/check_circle:")
 
     section("Create a new account")
     with st.form("new_account", clear_on_submit=False):
@@ -805,12 +1008,7 @@ def index_summary(result: dict) -> str:
 # ------------------------------------------------------------------ sign in
 
 SESSION_KEYS = ("token", "signed_in_as", "view", "history", "conversation_id", "pending", "agent_handling",
-                "conv_picker")
-FEATURES = [
-    ("📚", "Answers you can check", "Every answer cites the company SOP it came from."),
-    ("⚡", "Fixes, not just advice", "Password resets and tickets happen right in the chat."),
-    ("🧑‍💻", "A human when it matters", "Urgent or stuck issues go straight to an agent."),
-]
+                "conversation_status", "seen", "notified", "conv_search")
 
 
 def sign_out(notice: str | None = None):
@@ -826,17 +1024,11 @@ def fill_demo(employee_id: str, password: str):
 
 
 def login_view():
-    hero, form_col = st.columns([1.15, 1], gap="large")
-    with hero:
-        st.html(f'<div class="hero"><span class="tag">● AI-powered IT support</span></div>')
-        st.title("CapstoneCompany IT Helpdesk")
-        feats = "".join(f'<div class="feat"><div class="i">{i}</div><div><b>{escape(t)}</b><span>{escape(d)}</span></div></div>'
-                        for i, t, d in FEATURES)
-        st.html('<div class="hero"><p class="lead">Get unstuck in seconds. Ask in plain words and the assistant '
-                f'answers from company procedures, around the clock.</p>{feats}</div>')
-
-    with form_col:
-        st.html(ui.hero_illustration())
+    _, mid, _ = st.columns([1, 1.3, 1])
+    with mid, st.container(key="centered_login"):
+        st.html(f'<div class="login-mark">{ui.logo(44)}</div>')
+        st.title("CapstoneCompany IT Helpdesk", anchor=False)
+        st.html('<div class="hd-sub" style="text-align:center">Sign in to get help from the IT assistant.</div>')
         notice = st.session_state.pop("notice", None)
         if notice:
             st.warning(notice)
@@ -845,10 +1037,9 @@ def login_view():
             st.success(done)
 
         with st.form("login"):
-            st.markdown("##### Sign in")
-            employee_id = st.text_input("Employee ID", key="login_id", placeholder="E-1001")
+            employee_id = st.text_input("Employee ID", key="login_id", placeholder="e.g. E-1001")
             password = st.text_input("Password", type="password", key="login_password")
-            submitted = st.form_submit_button("Sign in →", type="primary", width="stretch")
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
         if submitted and not (employee_id.strip() and password):
             st.error("Enter your Employee ID and password, or pick a demo account below.")
         elif submitted:
@@ -861,19 +1052,19 @@ def login_view():
                 st.rerun()
 
         if SHOW_DEMO_LOGINS:
-            st.caption("Demo accounts: click one to fill in the form.")
+            st.html('<div class="label-sm" style="text-align:center;margin-top:18px">Demo accounts</div>')
             cols = st.columns(len(DEMO_ACCOUNTS))
             for col, (who, pw, role) in zip(cols, DEMO_ACCOUNTS):
-                col.button(f"{role}\n\n`{who}`", key=f"demo_{who}", width="stretch",
-                           on_click=fill_demo, args=(who, pw))
+                col.button(role, key=f"demo_{who}", width="stretch", type="tertiary",
+                           help=f"Fills in {who}", on_click=fill_demo, args=(who, pw))
 
 
 def reset_view(reset_token: str):
     """Opened from the link in the reset email: ?reset_token=..."""
     _, mid, _ = st.columns([1, 1.6, 1])
-    with mid:
-        st.html(f'<div style="text-align:center" class="float">{ui.logo(110)}</div>')
-        st.title("Choose a new password")
+    with mid, st.container(key="centered_reset"):
+        st.html(f'<div class="login-mark">{ui.logo(44)}</div>')
+        st.title("Choose a new password", anchor=False)
         with st.form("reset"):
             new_password = st.text_input("New password", type="password", key="reset_new")
             confirm = st.text_input("Repeat the new password", type="password", key="reset_confirm")
@@ -892,7 +1083,7 @@ def reset_view(reset_token: str):
                     st.session_state["reset_done"] = True   # ignore the old link even if the address bar still has it
                     st.session_state["login_success"] = "Your password was changed. Sign in with the new password."
                     st.rerun()
-        if st.button("← Back to sign in", key="reset_cancel"):
+        if st.button("Back to sign in", key="reset_cancel", type="tertiary", icon=":material/arrow_back:"):
             st.query_params.clear()
             st.session_state["reset_done"] = True
             st.rerun()
@@ -900,26 +1091,36 @@ def reset_view(reset_token: str):
 
 # ------------------------------------------------------------------ main
 
-def api_online() -> bool:
+def ai_status() -> tuple[bool, str]:
+    """(online, label) for the sidebar: whether the API answers, and which model it uses."""
     try:
-        return api.health().get("status") == "ok"
-    except (api.ApiError, AttributeError):
-        return False
+        health = api.health()
+    except api.ApiError:
+        return False, "Assistant offline"
+    if not isinstance(health, dict) or health.get("status") != "ok":
+        return False, "Assistant offline"
+    model = health.get("model")
+    return True, f"Assistant online · {model}" if model else "Assistant online"
 
 
 def sidebar(user: dict, views: list[str]) -> str:
     with st.sidebar:
-        st.html(f'<div class="brand">{ui.logo(38)}<div>CapstoneCompany IT<small>Helpdesk assistant</small></div></div>')
+        st.html(f'<div class="brand">{ui.logo(28)}<div>CapstoneCompany IT<small>Helpdesk</small></div></div>')
+        view = st.radio("Go to", views, key="view", label_visibility="collapsed")
+    return view
+
+
+def sidebar_footer(user: dict):
+    """Who is signed in, whether the assistant is up, and sign out. Drawn last so it sits under the chat list."""
+    with st.sidebar:
+        st.divider()
         st.html(f'<div class="profile"><div class="avatar">{escape(ui.initials(user["name"]))}</div>'
                 f'<div><div class="n">{escape(user["name"])}</div><div class="role">{escape(user["role"])}</div></div></div>')
-        online = api_online()
-        st.html(f'<div class="status"><span class="pulse{"" if online else " down"}"></span>'
-                f'{"All systems online" if online else "API not responding"}</div>')
-        view = st.radio("Go to", views, key="view")
-        if st.button("↪ Sign out", key="sign_out", width="stretch"):
+        online, label = ai_status()
+        st.html(f'<div class="status{"" if online else " down"}"><span class="dot"></span>{escape(label)}</div>')
+        if st.button("Sign out", key="sign_out", width="stretch", icon=":material/logout:"):
             sign_out()
             st.rerun()
-    return view
 
 
 def main():
@@ -948,6 +1149,7 @@ def main():
     view = sidebar(user, VIEWS_BY_ROLE[user["role"]])
     {"Chat": chat_view, "Agent queue": agent_view, "Dashboard": dashboard_view, "Reports": reports_view,
      "Knowledge base": kb_view, "Account Management": accounts_view}[view](user)
+    sidebar_footer(user)
 
 
 main()

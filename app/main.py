@@ -35,7 +35,11 @@ app = FastAPI(title="Elective Capstone", lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    """Liveness, plus which model answers, for the "AI online" indicator. No secrets."""
+    provider = settings.provider
+    model = {"openai": settings.openai_model, "lmstudio": getattr(settings, "lmstudio_model", None)}.get(
+        provider, settings.ollama_model)
+    return {"status": "ok", "provider": provider, "model": model}
 
 
 @app.post("/chat", response_model=ChatResponse)

@@ -67,6 +67,8 @@ class NotFound(Exception):
     pass
 
 
+MAX_RELATED = 3   # related SOPs offered under a grounded answer
+
 @dataclass
 class Outcome:
     reply: str = ""
@@ -75,6 +77,7 @@ class Outcome:
     route: str = "answer"
     tool: str | None = None
     search: SearchResult | None = None
+    wide_search: SearchResult | None = None   # before focus_on_sops narrowed it; feeds the "related" list
     answer: Answer | None = None
     escalated: bool = False
     pending_confirmation: bool = False
@@ -137,6 +140,7 @@ def _rag(question, retriever, answer_llm, out: Outcome, query=None, history=None
     When the best chunk is also from the intent's SOPs, the search and the classifier agree, so the lower
     "soft" score bar applies: a question that clearly matches its topic is not turned away for a middling score."""
     search = retriever.search(search_text(query or question))
+    out.wide_search = search
     if focus_sops:
         search = focus_on_sops(search, focus_sops, anywhere=trusted_focus)
     agrees = bool(focus_sops and search.chunks and search.chunks[0].sop_id in focus_sops)
@@ -431,6 +435,16 @@ def handle_chat(session, req, retriever, answer_llm, classifier_llm, tool_llm=No
                                           chunk_ref=chunk.chunk_id, score=score))
     session.commit()
 
+    related = []
+    pool = out.wide_search or out.search
+    if out.answer is not None and out.answer.grounded and pool is not None:
+        cited = set(out.answer.cited_sop_ids)
+        for c in pool.chunks:   # best first; one entry per SOP that the answer did not use
+            relevant = c.vector_score is not None and c.vector_score >= settings.min_vector_score
+            if relevant and c.sop_id not in cited and all(r["sop_id"] != c.sop_id for r in related):
+                related.append({"sop_id": c.sop_id, "title": c.title})
+        related = related[:MAX_RELATED]
+
     for event, payload in out.events:   # after commit, so a slow webhook cannot block the database
         notify(event, payload)
 
@@ -453,4 +467,5 @@ def handle_chat(session, req, retriever, answer_llm, classifier_llm, tool_llm=No
         "pii_redacted": bool(pii_found),
         "guardrail_flags": out.guardrail_flags,
         "latency_ms": latency_ms,
+        "related": related,
     }

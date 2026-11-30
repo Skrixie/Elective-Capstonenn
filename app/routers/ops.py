@@ -3,10 +3,10 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.models import (
-    TICKET_STATUSES, AuditLog, Conversation, KBDocument, Message, Ticket, User, utcnow,
+    TICKET_STATUSES, AuditLog, Conversation, KBDocument, Message, MessageFeedback, Ticket, User, utcnow,
 )
 from app.db.session import get_session
 from app.deps import STAFF, current_user, get_retriever, get_session_factory, require_roles
@@ -22,6 +22,10 @@ router = APIRouter()
 
 class AgentReply(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
+
+
+class FeedbackBody(BaseModel):
+    helpful: bool
 
 
 class TicketUpdate(BaseModel):
@@ -58,24 +62,44 @@ def me(user: User = Depends(current_user)):
 # ---------- conversations ----------
 
 @router.get("/conversations")
-def list_conversations(status: str | None = None, user: User = Depends(current_user),
+def list_conversations(status: str | None = None, mine: bool = False, user: User = Depends(current_user),
                        session=Depends(get_session)):
-    stmt = select(Conversation).order_by(Conversation.id.desc())
-    if user.role not in STAFF:
+    """Newest activity first. mine=true limits staff to their own chats (employees only ever see their own).
+    last_sender and last_message_id let the chat list show "AI replied", "Agent replied" and unread marks."""
+    stmt = select(Conversation)
+    if user.role not in STAFF or mine:
         stmt = stmt.where(Conversation.user_id == user.id)
     if status:
         stmt = stmt.where(Conversation.status == status)
+    convs = session.scalars(stmt).all()
+    ids = [c.id for c in convs]
+    # one grouped query for counts and the newest message, one for the first user message
+    stats = {cid: (n, last_id) for cid, n, last_id in session.execute(
+        select(Message.conversation_id, func.count(Message.id), func.max(Message.id))
+        .where(Message.conversation_id.in_(ids)).group_by(Message.conversation_id)).all()} if ids else {}
+    first_ids = {cid: mid for cid, mid in session.execute(
+        select(Message.conversation_id, func.min(Message.id))
+        .where(Message.conversation_id.in_(ids), Message.sender == "user").group_by(Message.conversation_id)).all()} if ids else {}
+    wanted = [i for i in [*(v[1] for v in stats.values()), *first_ids.values()] if i]
+    by_id = {m.id: m for m in session.scalars(select(Message).where(Message.id.in_(wanted))).all()} if wanted else {}
+    tickets = {}
+    for t in session.scalars(select(Ticket).where(Ticket.conversation_id.in_(ids)).order_by(Ticket.id)).all() if ids else []:
+        tickets[t.conversation_id] = t   # the newest ticket wins
     out = []
-    for c in session.scalars(stmt).all():
-        first = session.scalars(select(Message).where(Message.conversation_id == c.id, Message.sender == "user")
-                                .order_by(Message.id)).first()
-        ticket = session.scalars(select(Ticket).where(Ticket.conversation_id == c.id)
-                                 .order_by(Ticket.id.desc())).first()
+    for c in convs:
+        count, last_id = stats.get(c.id, (0, None))
+        last, first = by_id.get(last_id), by_id.get(first_ids.get(c.id))
+        ticket = tickets.get(c.id)
         out.append({
             "id": c.id, "status": c.status, "employee_id": c.user.employee_id,
             "preview": (first.content[:60] if first else ""), "started_at": _iso(c.started_at),
             "ticket_key": ticket_key(ticket.id) if ticket else None,
+            "message_count": count,
+            "last_sender": last.sender if last else None,
+            "last_message_id": last.id if last else None,
+            "last_message_at": _iso(last.created_at) if last else _iso(c.started_at),
         })
+    out.sort(key=lambda c: (c["last_message_id"] or 0, c["id"]), reverse=True)
     return out
 
 
@@ -86,11 +110,37 @@ def conversation_messages(conversation_id: int, user: User = Depends(current_use
         raise HTTPException(status_code=404, detail="Conversation not found")
     rows = session.scalars(select(Message).where(Message.conversation_id == conversation_id)
                            .order_by(Message.id)).all()
+    votes = {v.message_id: v.helpful for v in session.scalars(
+        select(MessageFeedback).where(MessageFeedback.message_id.in_([m.id for m in rows]))).all()}
     return {
         "conversation_id": conversation_id, "status": conversation.status,
         "messages": [{"id": m.id, "sender": m.sender, "content": m.content, "intent": m.intent,
-                      "created_at": _iso(m.created_at)} for m in rows],
+                      "latency_ms": m.latency_ms, "created_at": _iso(m.created_at),
+                      "sources": [{"sop_id": src.kb_document.sop_id, "title": src.kb_document.title}
+                                  for src in m.sources if src.kb_document is not None],
+                      "feedback": votes.get(m.id)} for m in rows],
     }
+
+
+@router.post("/messages/{message_id}/feedback")
+def message_feedback(message_id: int, body: FeedbackBody, user: User = Depends(current_user),
+                     session=Depends(get_session)):
+    """Thumbs up or down on an assistant answer, by the employee who owns the chat. Voting again replaces the vote."""
+    message = session.get(Message, message_id)
+    if message is None or message.conversation.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Message not found")
+    if message.sender != "assistant":
+        raise HTTPException(status_code=400, detail="Only assistant answers can be rated")
+    vote = session.scalar(select(MessageFeedback).where(MessageFeedback.message_id == message_id))
+    if vote is None:
+        vote = MessageFeedback(message_id=message_id, user_id=user.id, helpful=body.helpful)
+        session.add(vote)
+    else:
+        vote.helpful = body.helpful
+    session.flush()
+    audit(session, user.id, "answer.rated_helpful" if body.helpful else "answer.rated_unhelpful", "message", message_id)
+    session.commit()
+    return {"message_id": message_id, "helpful": body.helpful}
 
 
 @router.post("/conversations/{conversation_id}/agent-reply")
