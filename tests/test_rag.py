@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from conftest import TEST_KB
 from app.auth import create_token
 from app.chat_service import handle_chat
 from app.config import settings
@@ -70,7 +71,7 @@ def make_session_factory():
 
 @pytest.fixture(scope="module")
 def sops():
-    return load_sops("kb")
+    return load_sops(str(TEST_KB))
 
 
 @pytest.fixture()

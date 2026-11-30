@@ -169,8 +169,9 @@ HOW_TO_QUESTION = re.compile(r"^\W*(?:how (?:do|can|could|should|would|to)|paano
 CONFUSABLE = {"policy_info", "out_of_scope"}
 # The words that show a message is about the topic of an intent. Used to trust the intent's SOPs (see
 # topic_words_match), not to change a label.
-TOPIC_WORDS = {"mfa_setup": MFA_WORDS, "vpn_help": VPN_WORDS, "network_email_help": NETWORK_EMAIL_WORDS,
-               "device_help": DEVICE_WORDS}
+# network_email_help is left out on purpose: "email" and "Wi-Fi" also appear in questions the KB does not cover
+# (email on a personal iPad), so there the search must agree with the label before the intent's SOPs are trusted.
+TOPIC_WORDS = {"mfa_setup": MFA_WORDS, "vpn_help": VPN_WORDS, "device_help": DEVICE_WORDS}
 
 
 def topic_words_match(text: str, intent: str | None) -> bool:

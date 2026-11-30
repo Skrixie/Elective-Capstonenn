@@ -7,7 +7,7 @@ from app.rag.prompts import INTENTS, check_security_patterns
 
 ROOT = Path(__file__).resolve().parent.parent
 ITEMS = json.loads((ROOT / "tests" / "eval_set.json").read_text(encoding="utf-8"))
-KB_IDS = {re.match(r"(KB-\d+)", p.name).group(1) for p in (ROOT / "kb").glob("KB-*.md")}
+KB_IDS = {re.match(r"(KB-\d+)", p.name).group(1) for p in (ROOT / "tests" / "fixtures" / "kb").glob("KB-*.md")}
 ROUTES = {"answer", "action", "escalate", "decline", "blocked"}
 REQUIRED = {"id", "question", "language", "type", "expected_intent", "expected_route",
             "expected_tool", "expected_sops", "expect_no_answer", "expect_pattern_match", "notes"}

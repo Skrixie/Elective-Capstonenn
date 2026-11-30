@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
+from conftest import TEST_KB
 from app.db.models import AuditLog
 from app.routers import kb_admin
 from test_phase4_api import ADMIN, AGENT, EMP, client  # noqa: F401  (client fixture and auth headers)
@@ -19,7 +20,7 @@ NEW = {"title": "Zebra Badge Printer Offline", "category": "Devices and Software
 @pytest.fixture()
 def kbdir(tmp_path, monkeypatch):
     target = tmp_path / "kb"
-    shutil.copytree("kb", target)
+    shutil.copytree(TEST_KB, target)
     monkeypatch.setattr(settings, "kb_dir", str(target))
     return target
 
