@@ -21,6 +21,11 @@ class SourceOut(BaseModel):
     score: float
 
 
+class RelatedOut(BaseModel):
+    sop_id: str
+    title: str
+
+
 class ChatResponse(BaseModel):
     conversation_id: int
     message_id: int | None   # None when a human agent is handling the chat
@@ -41,3 +46,4 @@ class ChatResponse(BaseModel):
     pii_redacted: bool
     guardrail_flags: list[str] = []   # what the output filter changed in the reply, if anything
     latency_ms: int
+    related: list[RelatedOut] = []   # other SOPs the search found, offered as follow-up reading

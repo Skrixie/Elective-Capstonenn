@@ -16,13 +16,26 @@ The login screen lists the three demo accounts below, so the demo is easy. Set `
 |---|---|---|
 | E-1001 Alex Employee | employee | Chat |
 | E-2001 Ana Agent | agent | Agent queue, Chat |
-| E-3001 Adam Admin | admin | Dashboard, Agent queue, Knowledge base, Chat |
+| E-3001 Adam Admin | admin | Dashboard, Reports, Agent queue, Knowledge base, Account Management, Chat |
 
 ## Screens
 
-**Chat.** The employee describes a problem. The assistant answers with the cited SOPs, asks YES or NO before a password reset or a ticket (with buttons), and shows the ticket number after an escalation. A "Details" box under each answer shows the intent, route, tool, whether the model or the fallback chose the tool arguments, and the latency. Past chats can be reopened from the sidebar. The reply appears word by word. This is a display effect, not token streaming from the model.
+**Chat.** The employee describes a problem. The assistant answers from the SOPs and asks YES or NO before a password reset or a ticket (with buttons). Under each answer:
 
-**Agent queue.** Tickets are sorted by priority (P1 first). An agent opens a ticket, reads the whole conversation, assigns the ticket to themselves, replies to the employee, and resolves, closes, or reopens the ticket. After an agent claims a ticket, the assistant stops answering in that chat, and the employee's new messages wait for the agent.
+- **Who and when**: "Assistant · 14:02 · replied in 3.2s · VPN · From company SOPs". The employee's own message shows "Sent", then "Answered" once a reply exists, or "Waiting for an agent" after an escalation.
+- **Sources**: one button per cited SOP. Clicking it shows the SOP itself, so the employee can check the answer.
+- **Rating**: thumbs up or down, saved through `POST /messages/{id}/feedback`. Voting again replaces the vote.
+- **Details**: intent, confidence, route, tool and latency, for the demo.
+- **Related**: under the newest answer, up to three other SOPs the search found. Clicking one asks about it.
+- **Did this solve your problem?**: "Yes, it's fixed" counts toward deflection; "Still not working" leads to a person after two answers.
+
+After an escalation the chat says it is waiting for a human agent and names the ticket, and it stops offering "fixed" or related reading. The reply appears word by word. This is a display effect, not token streaming from the model.
+
+**Chat list.** The sidebar lists the employee's chats, newest activity first, with a search box. Each chat shows what happened last: "AI replied", "Agent replied", "Waiting for agent", "Resolved" or "No reply yet". A reply that arrives in a chat that is not open gets a **New** badge, a "1 new reply" count, and a pop-up notice. The list checks for replies by itself every `LIST_POLL_SECONDS` (10 by default); an open chat with an agent checks every `POLL_SECONDS` (3). Chats that already had replies when the employee signed in count as read. Staff see only their own chats here (`GET /conversations?mine=true`); the agent queue is where they see everyone's.
+
+The sidebar footer shows who is signed in and whether the assistant is online, with the model name from `GET /health`.
+
+**Agent queue.** Tickets are sorted by priority (P1 first). A ticket whose employee wrote last is marked "● Needs reply", and the count is shown at the top, so an agent sees who is waiting. Inside a ticket the same notice appears under the conversation. An agent opens a ticket, reads the whole conversation, assigns the ticket to themselves, replies to the employee, and resolves, closes, or reopens the ticket. After an agent claims a ticket, the assistant stops answering in that chat, and the employee's new messages wait for the agent.
 
 **Dashboard.** Numbers from `GET /metrics/summary`:
 
@@ -33,6 +46,7 @@ The login screen lists the three demo accounts below, so the demo is easy. Set `
 | MTTR | Mean time from ticket creation to resolution, in minutes |
 | Latency (avg, p50, p95) | Time the assistant took per reply |
 | Blocked messages | Messages stopped by the injection check |
+| Helpful answers | Share of thumbs-up votes on answers; "Answers rated" is the number of votes |
 
 The page also shows messages per day, intents, tickets by priority, tool calls, and the latest audit log.
 
@@ -43,7 +57,9 @@ The page also shows messages per day, intents, tickets by priority, tool calls, 
 | Endpoint | Who can use it |
 |---|---|
 | GET `/me` | Anyone signed in |
-| GET `/conversations`, GET `/conversations/{id}/messages` | Employees see their own chats. Staff see all. |
+| GET `/conversations`, GET `/conversations/{id}/messages` | Employees see their own chats. Staff see all, or only their own with `?mine=true`. Each chat says who wrote last (`last_sender`, `last_message_id`, `last_message_at`); each message carries its sources, latency and rating. |
+| POST `/messages/{id}/feedback` | The employee who owns the chat, on assistant answers only |
+| GET `/health` | Anyone; also names the provider and model |
 | POST `/conversations/{id}/agent-reply` | Agent, admin |
 | GET `/tickets`, GET `/tickets/{id}` | Employees see their own tickets. Staff see all. |
 | PATCH `/tickets/{id}` | Agent, admin |

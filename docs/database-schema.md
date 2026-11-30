@@ -10,6 +10,8 @@ erDiagram
   CONVERSATIONS |o--o{ TICKETS : opens
   MESSAGES ||--o{ MESSAGE_SOURCES : cites
   MESSAGES ||--o{ TOOL_CALLS : triggers
+  MESSAGES ||--o| MESSAGE_FEEDBACK : "is rated in"
+  USERS ||--o{ MESSAGE_FEEDBACK : gives
   KB_DOCUMENTS ||--o{ MESSAGE_SOURCES : "is cited in"
   USERS {
     int id PK
@@ -35,6 +37,13 @@ erDiagram
     text content
     string intent
     int latency_ms
+    datetime created_at
+  }
+  MESSAGE_FEEDBACK {
+    int id PK
+    int message_id FK "unique: one vote per answer"
+    int user_id FK
+    boolean helpful
     datetime created_at
   }
   MESSAGE_SOURCES {
@@ -81,3 +90,6 @@ erDiagram
     datetime created_at
   }
 ```
+`message_feedback` holds the thumbs up or down an employee gives an assistant answer in the chat. Voting again on the
+same answer replaces the vote. The dashboard shows the share of helpful votes. The table is created on startup like
+the others, so an existing database gets it without a migration.

@@ -24,8 +24,30 @@ def request(method: str, path: str, token: str | None = None, **kwargs):
             detail = response.json().get("detail", response.text)
         except ValueError:
             detail = response.text
-        raise ApiError(str(detail), response.status_code)
+        raise ApiError(_readable(detail), response.status_code)
     return response.json()
+
+
+FIELD_NAMES = {"employee_id": "Employee ID", "password": "Password", "new_password": "New password",
+               "message": "Message", "token": "Reset link"}
+
+
+def _readable(detail) -> str:
+    """FastAPI sends validation problems as a list of dicts. Turn them into one plain sentence."""
+    if not isinstance(detail, list):
+        return str(detail)
+    problems = []
+    for item in detail:
+        if not isinstance(item, dict):
+            problems.append(str(item))
+            continue
+        field = str((item.get("loc") or ["", "input"])[-1])
+        name = FIELD_NAMES.get(field, field.replace("_", " ").capitalize())
+        if item.get("type") in ("string_too_short", "missing"):
+            problems.append(f"{name} is required.")
+        else:
+            problems.append(f"{name}: {item.get('msg', 'invalid value')}.")
+    return " ".join(dict.fromkeys(problems)) or "The request was not valid."
 
 
 def login(employee_id, password):
@@ -59,8 +81,15 @@ def chat(token, message, conversation_id=None):
     return request("POST", "/chat", token, json={"message": message, "conversation_id": conversation_id})
 
 
-def conversations(token, status=None):
-    return request("GET", "/conversations", token, params={"status": status} if status else None)
+def conversations(token, status=None, mine=False):
+    """Newest activity first. mine=True: staff get only their own chats (employees always do)."""
+    params = {k: v for k, v in (("status", status), ("mine", mine)) if v}
+    return request("GET", "/conversations", token, params=params or None)
+
+
+def rate_answer(token, message_id, helpful: bool):
+    """Thumbs up (True) or down (False) on an assistant answer. Voting again replaces the vote."""
+    return request("POST", f"/messages/{message_id}/feedback", token, json={"helpful": helpful})
 
 
 def conversation_messages(token, conversation_id):

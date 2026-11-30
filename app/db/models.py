@@ -76,6 +76,17 @@ class KBDocument(Base):
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MessageFeedback(Base):
+    """A thumbs up or down from the employee on one assistant answer. One per answer; a new vote replaces it."""
+    __tablename__ = "message_feedback"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    helpful: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class MessageSource(Base):
     __tablename__ = "message_sources"
 

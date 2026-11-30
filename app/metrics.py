@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from app.db.models import AuditLog, Conversation, Message, Ticket, ToolCall, utcnow
+from app.db.models import AuditLog, Conversation, Message, MessageFeedback, Ticket, ToolCall, utcnow
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -25,6 +25,8 @@ def compute_metrics(session) -> dict:
     tickets = session.scalars(select(Ticket)).all()
     tool_calls = session.scalars(select(ToolCall)).all()
     audits = session.scalars(select(AuditLog)).all()
+    votes = session.scalars(select(MessageFeedback)).all()
+    helpful = sum(1 for v in votes if v.helpful)
 
     total = len(conversations)
     ticket_conversation_ids = {t.conversation_id for t in tickets if t.conversation_id is not None}
@@ -74,4 +76,7 @@ def compute_metrics(session) -> dict:
             for (tool, status), n in sorted(Counter((c.tool_name, c.status) for c in tool_calls).items())
         ],
         "messages_per_day": [{"day": d, "messages": per_day.get(d, 0)} for d in days],
+        # Thumbs up or down that employees gave on individual answers
+        "answer_feedback": {"helpful": helpful, "not_helpful": len(votes) - helpful,
+                            "helpful_rate": _rate(helpful, len(votes))},
     }

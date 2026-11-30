@@ -20,9 +20,18 @@ class FakeBackend:
         self.ticket_status = "open"
         self.messages = [{"id": 1, "sender": "user", "content": "I clicked a phishing link", "intent": None, "created_at": "x"},
                          {"id": 2, "sender": "assistant", "content": "Reset your password now.", "intent": "security_incident", "created_at": "x"}]
+        self.next_id = 9
+        # the chat list: who wrote last in each chat drives the "AI replied" / "Agent replied" / "New" marks
+        self.convs = [{"id": 7, "status": "escalated", "employee_id": "E-1001", "preview": "I clicked a phishing link",
+                       "started_at": "2026-11-30T09:00:00+00:00", "ticket_key": "CC-0001", "message_count": 3,
+                       "last_sender": "user", "last_message_id": 3, "last_message_at": "2026-11-30T09:05:00+00:00"},
+                      {"id": 8, "status": "open", "employee_id": "E-1001", "preview": "VPN help",
+                       "started_at": "2026-11-29T09:00:00+00:00", "ticket_key": None, "message_count": 2,
+                       "last_sender": "assistant", "last_message_id": 6, "last_message_at": "2026-11-29T09:01:00+00:00"}]
 
     def chat_reply(self, text):
-        base = {"conversation_id": 7, "message_id": 9, "intent": "x", "confidence": 0.9, "route": "answer", "tool": None,
+        self.next_id += 1
+        base = {"conversation_id": 7, "message_id": self.next_id, "intent": "x", "confidence": 0.9, "route": "answer", "tool": None,
                 "sources": [], "grounded": False, "invalid_citations": [], "escalated": False, "agent_handling": False,
                 "pending_confirmation": False, "ticket_key": None, "tool_result": None, "tool_source": None,
                 "pii_redacted": False, "latency_ms": 1200}
@@ -31,10 +40,17 @@ class FakeBackend:
                     "route": "action", "tool": "reset_password", "tool_source": "llm", "pending_confirmation": True}
         if text == "yes":
             return {**base, "reply": "Done. I sent a password reset link to a***@capstonecompany.example."}
+        if text == "I clicked a phishing link":
+            return {**base, "reply": "Reset your password now. I am connecting you to a human agent [KB-016].",
+                    "route": "escalate", "escalated": True, "ticket_key": "CC-0001", "grounded": True,
+                    "intent": "security_incident",
+                    "sources": [{"sop_id": "KB-016", "title": "Reporting a Phishing Email", "chunk_id": "KB-016#0", "score": 0.8}],
+                    "related": [{"sop_id": "KB-001", "title": "Password Reset"}]}
         if text == "agent please":
             return {**base, "reply": "", "message_id": None, "route": "agent", "agent_handling": True, "escalated": True}
-        return {**base, "reply": "Install CapstoneVPN from Software Center.",
-                "sources": [{"sop_id": "KB-007", "title": "VPN Setup on Windows", "chunk_id": "KB-007#0", "score": 0.75}]}
+        return {**base, "reply": "Install CapstoneVPN from Software Center.", "grounded": True, "intent": "vpn_help",
+                "sources": [{"sop_id": "KB-007", "title": "VPN Setup on Windows", "chunk_id": "KB-007#0", "score": 0.75}],
+                "related": [{"sop_id": "KB-008", "title": "VPN Connection Troubleshooting"}]}
 
     def __call__(self, method, path, employee_id=None, **kw):
         # The third argument is the login token. In this fake the token is simply the employee ID.
@@ -62,14 +78,22 @@ class FakeBackend:
                 raise api.ApiError("That employee ID is already in use.", 409)
             return {**{k: v for k, v in kw["json"].items() if k != "password"}, "created_at": "2026-11-26"}
         if path == "/health":
-            return {"status": "ok"}
+            return {"status": "ok", "provider": "lmstudio", "model": "qwen3-8b"}
         if path == "/me":
             name, role = USERS[employee_id]
             return {"employee_id": employee_id, "name": name, "role": role}
         if path == "/chat":
             return self.chat_reply(kw["json"]["message"])
         if (method, path) == ("GET", "/conversations"):
-            return [{"id": 7, "status": "open", "employee_id": "E-1001", "preview": "VPN help", "started_at": "x", "ticket_key": None}]
+            return [dict(c) for c in self.convs]
+        if path == "/conversations/8/messages":
+            return {"conversation_id": 8, "status": "open", "messages": [
+                {"id": 5, "sender": "user", "content": "VPN help", "intent": None, "created_at": "2026-11-29T09:00:00+00:00"},
+                {"id": 6, "sender": "assistant", "content": "Open CapstoneVPN [KB-007].", "intent": "vpn_help",
+                 "latency_ms": 2300, "created_at": "2026-11-29T09:01:00+00:00", "feedback": True,
+                 "sources": [{"sop_id": "KB-007", "title": "VPN Setup on Windows"}]}]}
+        if method == "POST" and path.startswith("/messages/") and path.endswith("/feedback"):
+            return {"message_id": int(path.split("/")[2]), "helpful": kw["json"]["helpful"]}
         if path == "/conversations/7/messages":
             return {"conversation_id": 7, "status": "escalated", "messages": self.messages}
         if (method, path) == ("GET", "/tickets"):
@@ -90,7 +114,8 @@ class FakeBackend:
                     "mttr_minutes": 12.5, "latency_ms": {"count": 5, "avg": 4100, "p50": 3900, "p95": 9000},
                     "intents": {"vpn_help": 3, "policy_info": 2},
                     "tool_calls": [{"tool": "create_ticket", "status": "completed", "count": 1}],
-                    "messages_per_day": [{"day": f"2026-11-{14 + i}", "messages": i} for i in range(7)]}
+                    "messages_per_day": [{"day": f"2026-11-{14 + i}", "messages": i} for i in range(7)],
+                    "answer_feedback": {"helpful": 3, "not_helpful": 1, "helpful_rate": 0.75}}
         if path == "/audit-logs":
             return [{"id": 1, "user_id": 1, "action": "ticket.created", "entity_type": "ticket", "entity_id": 1, "created_at": "x"}]
         if (method, path) == ("GET", "/kb"):
@@ -156,7 +181,8 @@ def test_chat_answer_shows_sources(backend):
     assert not at.exception
     texts = [m.markdown[0].value for m in at.chat_message]
     assert "Install CapstoneVPN from Software Center." in texts
-    assert any("KB-007" in c.value for c in at.caption)
+    assert ("GET", "/kb/KB-007", "E-1001", {}) in backend.calls          # the source preview holds the SOP itself
+    assert "Sources" in html_of(at)
     sent = [c for c in backend.calls if c[1] == "/chat"][0]
     assert sent[2] == "E-1001" and sent[3]["json"]["conversation_id"] is None
 
@@ -245,6 +271,7 @@ def test_admin_dashboard_shows_the_numbers(backend):
     assert values["Ticket deflection"] == "25%" and values["Escalation rate"] == "25%"
     assert values["MTTR (minutes)"] == "12.5" and values["p95 latency (ms)"] == "9000"
     assert values["Blocked messages"] == "2"
+    assert values["Helpful answers"] == "75%"
 
 
 def test_admin_knowledge_base_page(backend):
@@ -431,3 +458,138 @@ def test_reset_form_checks_the_two_passwords_match_and_shows_api_errors(backend)
 def test_admin_dashboard_shows_the_mock_outbox(backend):
     at = start("E-3001")
     assert any("reset_token=good-token" in c.value for c in at.code)
+
+
+def test_admin_reports_page_offers_a_pdf(backend):
+    at = start("E-3001", view="Reports")
+    assert not at.exception and at.title[0].value == "Reports"
+    assert at.sidebar.radio(key="view").options == ["Dashboard", "Reports", "Agent queue", "Knowledge base", "Account Management", "Chat"]
+    assert at.get("download_button")                                         # the PDF download is offered
+    assert ("GET", "/audit-logs", "E-3001", {"params": {"limit": 50}}) in backend.calls
+    at.multiselect(key="report_sections").set_value([]).run()
+    assert any("at least one section" in i.value for i in at.info)
+
+
+def test_only_admins_get_the_reports_page(backend):
+    assert "Reports" not in start("E-2001").sidebar.radio(key="view").options
+
+
+def test_empty_login_form_asks_for_both_fields_without_calling_the_api(backend):
+    at = AppTest.from_file(APP, default_timeout=20).run()
+    at.get("form_submit_button")[0].click().run()
+    assert any("Enter your Employee ID and password" in e.value for e in at.error)
+    assert not [c for c in backend.calls if c[1] == "/auth/login"]
+
+
+def test_validation_errors_from_the_api_read_as_a_sentence():
+    detail = [{"type": "string_too_short", "loc": ["body", "employee_id"], "msg": "String should have at least 1 character"},
+              {"type": "string_too_short", "loc": ["body", "password"], "msg": "String should have at least 1 character"}]
+    assert api._readable(detail) == "Employee ID is required. Password is required."
+    assert api._readable("Wrong employee ID or password") == "Wrong employee ID or password"
+
+
+# ---------- chat overhaul: reply indicators, ratings, related articles, chat list ----------
+
+def html_of(at, where=None) -> str:
+    return "\n".join(e.proto.body for e in (where or at).get("html"))
+
+
+def test_answer_shows_who_when_and_how_fast_plus_sources_and_related(backend):
+    at = start()
+    at.chat_input[0].set_value("How do I install the VPN?").run()
+    page = html_of(at)
+    assert "replied in 1.2s" in page and "From company SOPs" in page and "VPN" in page
+    assert "✓✓ Answered" in page                                         # the question shows it got an answer
+    assert [b for b in at.button if b.key and b.key.startswith("rel_")]
+    rel = [b for b in at.button if b.key and b.key.startswith("rel_")][0]
+    assert rel.label == "VPN Connection Troubleshooting"
+    rel.click().run()
+    sent = [c[3]["json"]["message"] for c in backend.calls if c[1] == "/chat"]
+    assert sent[-1] == "Tell me about VPN Connection Troubleshooting"
+
+
+def test_rating_an_answer_saves_it(backend):
+    at = start()
+    at.chat_input[0].set_value("How do I install the VPN?").run()
+    up = [b for b in at.button if b.key and b.key.startswith("rate_up_10")][0]
+    up.click().run()
+    assert ("POST", "/messages/10/feedback", "E-1001", {"json": {"helpful": True}}) in backend.calls
+    assert not at.exception
+
+
+def test_chat_list_shows_who_replied_and_marks_new_replies(backend):
+    at = start()
+    side = html_of(at, at.sidebar)
+    assert "Waiting for agent" in side and "AI replied" in side
+    assert 'class="new"' not in side                                     # what was there at sign-in counts as read
+    backend.convs[0].update(last_sender="agent", last_message_id=4)      # an agent answers chat 7 meanwhile
+    at.run()
+    side = html_of(at, at.sidebar)
+    assert "Agent replied" in side and 'class="new"' in side
+    assert any("1 new reply" in c.value for c in at.sidebar.caption)
+    at.sidebar.button(key="conv_7").click().run()                        # opening it marks it read
+    assert 'class="new"' not in html_of(at, at.sidebar)
+
+
+def test_opening_an_old_chat_restores_sources_timing_and_rating(backend):
+    at = start()
+    at.sidebar.button(key="conv_8").click().run()
+    assert not at.exception
+    assert any("Open CapstoneVPN" in m.markdown[0].value for m in at.chat_message)
+    page = html_of(at)
+    assert "replied in 2.3s" in page and "#8" in page
+    assert [b for b in at.button if b.key and b.key.startswith("rate_up_6") and "✓" in b.label]
+
+
+def test_searching_the_chat_list(backend):
+    at = start()
+    at.sidebar.text_input(key="conv_search").set_value("vpn").run()
+    keys = [b.key for b in at.sidebar.button if b.key and b.key.startswith("conv_")]
+    assert keys == ["conv_8"]
+
+
+def test_staff_chat_list_only_asks_for_their_own_chats(backend):
+    at = start("E-2001", view="Chat")
+    calls = [c for c in backend.calls if c[:2] == ("GET", "/conversations")]
+    assert calls[-1][3] == {"params": {"mine": True}}
+
+
+def test_agent_queue_flags_tickets_where_the_employee_wrote_last(backend):
+    at = start("E-2001")
+    table = at.dataframe[0].value
+    row = table[table["ticket_key"] == "CC-0001"].iloc[0]
+    assert row["needs_reply"] == "● Needs reply"
+    assert "Needs a reply" in html_of(at)
+
+
+def test_sidebar_shows_which_model_answers(backend):
+    at = start()
+    assert "Assistant online · qwen3-8b" in html_of(at, at.sidebar)
+
+
+def test_short_relative_times():
+    import ui
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    assert ui.ago((now - timedelta(seconds=20)).isoformat(), now) == "just now"
+    assert ui.ago((now - timedelta(minutes=5)).isoformat(), now) == "5m"
+    assert ui.ago((now - timedelta(hours=3)).isoformat(), now) == "3h"
+    assert ui.ago("not a time", now) == "" and ui.clock(None) == ""
+
+
+def test_after_an_escalation_the_chat_says_it_is_waiting_for_an_agent(backend):
+    at = start()
+    at.chat_input[0].set_value("I clicked a phishing link").run()
+    page = html_of(at)
+    assert "Waiting for a human agent · ticket CC-0001" in page
+    assert "Waiting for an agent" not in page                           # the question itself was answered by the bot
+    assert not [b for b in at.button if b.key in ("fb_yes", "fb_no")]   # no "it's fixed" while a person takes over
+    assert not [b for b in at.button if b.key and b.key.startswith("rel_")]
+    assert any("Ticket CC-0001 created" in m.value for m in at.success)
+
+
+def test_needs_reply_only_for_escalated_chats_that_agents_can_answer(backend):
+    backend.convs[0].update(status="open")                    # a ticket chat the bot still handles
+    at = start("E-2001")
+    table = at.dataframe[0].value
+    assert table[table["ticket_key"] == "CC-0001"].iloc[0]["needs_reply"] == ""
