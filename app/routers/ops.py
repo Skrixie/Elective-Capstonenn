@@ -24,6 +24,10 @@ class AgentReply(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
 
 
+class RenameBody(BaseModel):
+    title: str = Field(max_length=80)   # empty string clears the custom title
+
+
 class FeedbackBody(BaseModel):
     helpful: bool
 
@@ -92,7 +96,7 @@ def list_conversations(status: str | None = None, mine: bool = False, user: User
         ticket = tickets.get(c.id)
         out.append({
             "id": c.id, "status": c.status, "employee_id": c.user.employee_id,
-            "preview": (first.content[:60] if first else ""), "started_at": _iso(c.started_at),
+            "preview": (first.content[:60] if first else ""), "title": c.title, "started_at": _iso(c.started_at),
             "ticket_key": ticket_key(ticket.id) if ticket else None,
             "message_count": count,
             "last_sender": last.sender if last else None,
@@ -113,13 +117,27 @@ def conversation_messages(conversation_id: int, user: User = Depends(current_use
     votes = {v.message_id: v.helpful for v in session.scalars(
         select(MessageFeedback).where(MessageFeedback.message_id.in_([m.id for m in rows]))).all()}
     return {
-        "conversation_id": conversation_id, "status": conversation.status,
+        "conversation_id": conversation_id, "status": conversation.status, "title": conversation.title,
         "messages": [{"id": m.id, "sender": m.sender, "content": m.content, "intent": m.intent,
                       "latency_ms": m.latency_ms, "created_at": _iso(m.created_at),
                       "sources": [{"sop_id": src.kb_document.sop_id, "title": src.kb_document.title}
                                   for src in m.sources if src.kb_document is not None],
                       "feedback": votes.get(m.id)} for m in rows],
     }
+
+
+@router.patch("/conversations/{conversation_id}")
+def rename_conversation(conversation_id: int, body: RenameBody, user: User = Depends(current_user),
+                        session=Depends(get_session)):
+    """Rename a chat. Only the person who owns it can; an empty title goes back to the first message."""
+    conversation = session.get(Conversation, conversation_id)
+    if conversation is None or conversation.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    title, _ = redact_pii(" ".join(body.title.split()))
+    conversation.title = title or None
+    audit(session, user.id, "conversation.renamed", "conversation", conversation_id)
+    session.commit()
+    return {"conversation_id": conversation_id, "title": conversation.title}
 
 
 @router.post("/messages/{message_id}/feedback")

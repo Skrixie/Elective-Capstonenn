@@ -87,6 +87,11 @@ def conversations(token, status=None, mine=False):
     return request("GET", "/conversations", token, params=params or None)
 
 
+def rename_conversation(token, conversation_id, title: str):
+    """Give a chat your own title. An empty title goes back to the first message."""
+    return request("PATCH", f"/conversations/{conversation_id}", token, json={"title": title})
+
+
 def rate_answer(token, message_id, helpful: bool):
     """Thumbs up (True) or down (False) on an assistant answer. Voting again replaces the vote."""
     return request("POST", f"/messages/{message_id}/feedback", token, json={"helpful": helpful})

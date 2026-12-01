@@ -208,3 +208,19 @@ def test_admin_can_reindex(client, env):
     assert client.post("/kb/reindex", headers=ADMIN).json() == {"indexed": 0, "skipped": 20, "chunks": 0, "removed": 0}
     forced = client.post("/kb/reindex", params={"force": True}, headers=ADMIN).json()
     assert forced["indexed"] == 20 and forced["chunks"] == env.collection.count()
+
+
+def test_owner_can_rename_a_chat_and_clear_the_title(client, chat):
+    cid = chat.send("Reset my password.") and chat.conversation_id
+    assert client.patch(f"/conversations/{cid}", json={"title": "  VPN   setup  "}, headers=EMP).json()["title"] == "VPN setup"
+    row = next(c for c in client.get("/conversations", headers=EMP).json() if c["id"] == cid)
+    assert row["title"] == "VPN setup" and row["preview"]   # the first message is still there as the fallback
+    assert client.get(f"/conversations/{cid}/messages", headers=EMP).json()["title"] == "VPN setup"
+    assert client.patch(f"/conversations/{cid}", json={"title": ""}, headers=EMP).json()["title"] is None
+
+
+def test_only_the_owner_can_rename_a_chat(client, chat):
+    chat.send("Reset my password.")
+    cid = chat.conversation_id
+    assert client.patch(f"/conversations/{cid}", json={"title": "Mine now"}, headers=AGENT).status_code == 404
+    assert client.patch(f"/conversations/{cid}", json={"title": "x" * 81}, headers=EMP).status_code == 422

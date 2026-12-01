@@ -91,6 +91,7 @@ def load_conversation(token: str, conversation_id: int):
     st.session_state.history = [item_from_message(m) for m in data["messages"]]
     st.session_state.conversation_id = conversation_id
     st.session_state.conversation_status = data["status"]
+    st.session_state.conversation_title = data.get("title")
     st.session_state.pending = False
     st.session_state.agent_handling = data["status"] == "escalated"
     ids = [m.get("id") or 0 for m in data["messages"]]
@@ -101,6 +102,7 @@ def reset_chat():
     st.session_state.history, st.session_state.conversation_id = [], None
     st.session_state.pending, st.session_state.agent_handling = False, False
     st.session_state.conversation_status = None
+    st.session_state.conversation_title = None
 
 
 def meta_line(item: dict, answered: bool, waiting_for_agent: bool) -> str:
@@ -338,7 +340,7 @@ def conversation_list(token: str, staff: bool):
     notified = st.session_state.setdefault("notified", set())
 
     query = st.text_input("Search chats", key="conv_search", placeholder="Search chats", label_visibility="collapsed")
-    shown = [c for c in convs if not query or query.lower() in (c.get("preview") or "").lower()]
+    shown = [c for c in convs if not query or query.lower() in (c.get("title") or c.get("preview") or "").lower()]
     unread = [c for c in convs if is_unread(c, seen, current)]
     st.caption(f"{len(unread)} new repl{'y' if len(unread) == 1 else 'ies'}" if unread else
                (f"{len(convs)} chat{'s' if len(convs) != 1 else ''}" if convs else "No chats yet"))
@@ -354,11 +356,34 @@ def conversation_list(token: str, staff: bool):
         label, color = conversation_state(c)
         new = is_unread(c, seen, current)
         with st.container(key=f"convrow_{c['id']}"):
-            title = c.get("preview") or "New chat"
-            if st.button(("**" + title + "**") if new else title, key=f"conv_{c['id']}", width="stretch",
-                         help=f"#{c['id']} · {label}" + (f" · {c['ticket_key']}" if c.get("ticket_key") else "")):
+            title = c.get("title") or c.get("preview") or "New chat"
+            if st.session_state.get("renaming") == c["id"]:
+                with st.form(f"rename_form_{c['id']}", border=False):
+                    new_title = st.text_input("Chat title", value=c.get("title") or (c.get("preview") or ""), max_chars=80,
+                                              label_visibility="collapsed", placeholder="Chat title (empty = first message)")
+                    save, cancel = st.columns(2)
+                    do_save = save.form_submit_button("Save", type="primary", width="stretch")
+                    do_cancel = cancel.form_submit_button("Cancel", width="stretch")
+                if do_save or do_cancel:
+                    st.session_state.renaming = None
+                    if do_save:
+                        try:
+                            saved = api.rename_conversation(token, c["id"], new_title)
+                            if c["id"] == current:
+                                st.session_state.conversation_title = saved["title"]
+                        except api.ApiError as exc:
+                            show_error(exc)
+                    st.rerun()
+                continue
+            name_col, menu_col = st.columns([8, 1.3], vertical_alignment="center", gap="small")
+            if name_col.button(("**" + title + "**") if new else title, key=f"conv_{c['id']}", width="stretch",
+                               help=f"#{c['id']} · {label}" + (f" · {c['ticket_key']}" if c.get("ticket_key") else "")):
                 load_conversation(token, c["id"])
                 st.rerun()
+            with menu_col.popover(":material/more_horiz:", key=f"menu_{c['id']}", width="stretch"):
+                if st.button("Rename", key=f"rename_{c['id']}", icon=":material/edit:", width="stretch"):
+                    st.session_state.renaming = c["id"]
+                    st.rerun()
             st.html(f'<div class="conv-meta{" conv-active" if c["id"] == current else ""}">'
                     f'<span class="dot" style="background:{color}"></span>{escape(label)}'
                     + (' <span class="new">New</span>' if new else "")
@@ -370,10 +395,11 @@ def chat_header(user: dict):
     status = st.session_state.get("conversation_status")
     first = next((i["content"] for i in st.session_state.history if i["role"] == "user"), None)
     left, right = st.columns([5, 1.4], vertical_alignment="center")
+    custom = st.session_state.get("conversation_title")
     if cid is None:
         left.html('<div class="chat-head">New chat</div>')
     else:
-        title = escape((first or "Chat")[:70])
+        title = escape((custom or first or "Chat")[:70])
         badge = ui.status_badge(status) if status else ""
         left.html(f'<div class="chat-head"><span>#{cid} · {title}</span>{badge}</div>')
     if st.session_state.history:
@@ -384,7 +410,8 @@ def chat_header(user: dict):
 def chat_view(user: dict):
     token = user["token"]
     for key, default in (("history", []), ("conversation_id", None), ("pending", False),
-                         ("agent_handling", False), ("conversation_status", None)):
+                         ("agent_handling", False), ("conversation_status", None),
+                         ("conversation_title", None)):
         st.session_state.setdefault(key, default)
 
     st.title("IT Helpdesk Assistant")
@@ -1008,7 +1035,7 @@ def index_summary(result: dict) -> str:
 # ------------------------------------------------------------------ sign in
 
 SESSION_KEYS = ("token", "signed_in_as", "view", "history", "conversation_id", "pending", "agent_handling",
-                "conversation_status", "seen", "notified", "conv_search")
+                "conversation_status", "conversation_title", "renaming", "seen", "notified", "conv_search")
 
 
 def sign_out(notice: str | None = None):
