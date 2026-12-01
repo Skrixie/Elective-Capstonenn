@@ -979,7 +979,7 @@ def kb_view(user: dict):
 def accounts_view(user: dict):
     token = user["token"]
     st.title("Account Management")
-    ui.subtitle("Create accounts for employees, agents and admins.")
+    ui.subtitle("Create, edit and archive accounts for employees, agents and admins.")
 
     notice = st.session_state.pop("account_created", None)
     if notice:
@@ -1019,10 +1019,72 @@ def accounts_view(user: dict):
         accounts = api.users(token)
     except api.ApiError as exc:
         return show_error(exc)
-    st.caption(f"{len(accounts)} accounts.")
-    st.dataframe(
-        pd.DataFrame(accounts)[["employee_id", "name", "email", "role", "created_at"]],
-        hide_index=True, width="stretch")
+    show_archived = st.toggle("Show archived accounts", key="show_archived_accounts")
+    shown = [a for a in accounts if show_archived or not a.get("archived_at")]
+    st.caption(f"{len(shown)} accounts.")
+
+    widths = [1.2, 2, 3, 1.2, 2.2]
+    with st.container(key="accounts_list"):
+        head = st.columns(widths, vertical_alignment="center")
+        for col, label in zip(head, ["Employee ID", "Name", "Email", "Role", ""]):
+            col.markdown(f"**{label}**")
+        for a in shown:
+            eid = a["employee_id"]
+            archived = bool(a.get("archived_at"))
+            row = st.columns(widths, vertical_alignment="center")
+            row[0].write(eid)
+            row[1].write(a["name"] + ("  (archived)" if archived else ""))
+            row[2].write(a["email"])
+            row[3].write(a["role"])
+            edit_col, action_col = row[4].columns(2)
+            if edit_col.button("Edit", key=f"edit_{eid}", icon=":material/edit:", width="stretch"):
+                edit_account_dialog(token, user["employee_id"], a)
+            if archived:
+                if action_col.button("Restore", key=f"restore_{eid}", icon=":material/unarchive:", width="stretch"):
+                    run_account_action(api.restore_user, token, eid,
+                                       f"Restored {eid}. They can sign in again.")
+            elif eid != user["employee_id"]:   # you cannot archive yourself
+                if action_col.button("Archive", key=f"archive_{eid}", icon=":material/archive:", width="stretch"):
+                    run_account_action(api.archive_user, token, eid,
+                                       f"Archived {eid}. Their chats and tickets stay, but they can no longer sign in.")
+
+
+def run_account_action(call, token: str, employee_id: str, message: str):
+    try:
+        call(token, employee_id)
+    except api.ApiError as exc:
+        return show_error(exc)
+    st.session_state["account_created"] = message
+    st.rerun()
+
+
+@st.dialog("Edit account")
+def edit_account_dialog(token: str, my_employee_id: str, account: dict):
+    eid = account["employee_id"]
+    roles = ["employee", "agent", "admin"]
+    st.caption(f"Employee ID: {eid}")
+    with st.form(f"edit_account_{eid}", border=False):
+        new_name = st.text_input("Full name", value=account["name"], max_chars=100)
+        new_email = st.text_input("Email", value=account["email"])
+        own = eid == my_employee_id
+        new_role = st.selectbox("Role", roles, index=roles.index(account["role"]), disabled=own,
+                                help="You cannot change your own role." if own else None)
+        c1, c2 = st.columns(2)
+        save = c1.form_submit_button("Save changes", type="primary", key="save_account", width="stretch")
+        cancel = c2.form_submit_button("Cancel", key="cancel_account", width="stretch")
+    if cancel:
+        st.rerun()
+    if save:
+        if not new_name.strip() or not new_email.strip():
+            st.error("Name and email cannot be empty.")
+            return
+        try:
+            api.edit_user(token, eid, name=new_name.strip(), email=new_email.strip(), role=new_role)
+        except api.ApiError as exc:
+            return show_error(exc)
+        st.session_state["account_created"] = f"Saved changes to {eid}."
+        st.rerun()
+
 
 
 def index_summary(result: dict) -> str:

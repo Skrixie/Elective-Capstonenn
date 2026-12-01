@@ -1,16 +1,18 @@
-"""Account management for admins: list users and create new ones.
+"""Account management for admins: list, create, edit and archive users.
 
 POST /users creates an account with an employee ID, name, email, role and starting password.
-Both endpoints are admin only. The password is hashed before it is stored, and it is never
+PATCH /users/{employee_id} edits name, email and role. POST /users/{employee_id}/archive and
+/restore switch an account off and on: an archived account cannot sign in but keeps its chats and
+tickets. All endpoints are admin only. The password is hashed before it is stored, and it is never
 returned or written to the audit log. The new user can sign in at once through POST /auth/login."""
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.db.models import ROLES, User
+from app.db.models import ROLES, User, utcnow
 from app.db.security import hash_password
 from app.db.session import get_session
 from app.deps import require_roles
@@ -35,6 +37,7 @@ def user_out(user: User) -> dict:
     return {
         "employee_id": user.employee_id, "name": user.name, "email": user.email, "role": user.role,
         "created_at": user.created_at.isoformat() if user.created_at else None,
+        "archived_at": user.archived_at.isoformat() if user.archived_at else None,
     }
 
 
@@ -77,4 +80,83 @@ def create_user(body: NewUser, admin: User = Depends(require_roles("admin")), se
     except IntegrityError:   # two admins submitted the same ID or email at the same moment
         session.rollback()
         raise HTTPException(status_code=409, detail="That employee ID or email address is already in use.")
+    return user_out(user)
+
+
+class UserEdit(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
+    email: str | None = Field(default=None, max_length=255)
+    role: str | None = None
+
+
+def _find_user(session, employee_id: str) -> User:
+    user = session.scalar(select(User).where(User.employee_id == employee_id))
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return user
+
+
+def _other_active_admins(session, user: User) -> int:
+    return session.scalar(select(func.count()).select_from(User).where(
+        User.role == "admin", User.archived_at.is_(None), User.id != user.id)) or 0
+
+
+@router.patch("/users/{employee_id}")
+def edit_user(employee_id: str, body: UserEdit, admin: User = Depends(require_roles("admin")),
+              session=Depends(get_session)):
+    user = _find_user(session, employee_id)
+    changed = []
+
+    if body.name is not None and body.name.strip() != user.name:
+        if not body.name.strip():
+            raise HTTPException(status_code=400, detail="Enter a name.")
+        user.name = body.name.strip()
+        changed.append("name")
+    if body.email is not None and body.email.strip().lower() != user.email:
+        email = body.email.strip().lower()
+        if not EMAIL_PATTERN.match(email):
+            raise HTTPException(status_code=400, detail="Enter a valid email address.")
+        if session.scalar(select(User).where(User.email == email, User.id != user.id)):
+            raise HTTPException(status_code=409, detail="That email address is already in use.")
+        user.email = email
+        changed.append("email")
+    if body.role is not None and body.role != user.role:
+        if body.role not in ROLES:
+            raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(ROLES)}.")
+        if user.role == "admin" and user.archived_at is None and _other_active_admins(session, user) == 0:
+            raise HTTPException(status_code=400, detail="This is the only active admin. Make another admin first.")
+        user.role = body.role
+        changed.append("role")
+
+    if changed:
+        audit(session, admin.id, "user.edited", "user", user.id)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="That email address is already in use.")
+    return user_out(user)
+
+
+@router.post("/users/{employee_id}/archive")
+def archive_user(employee_id: str, admin: User = Depends(require_roles("admin")), session=Depends(get_session)):
+    user = _find_user(session, employee_id)
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="You cannot archive your own account.")
+    if user.archived_at is None:
+        if user.role == "admin" and _other_active_admins(session, user) == 0:
+            raise HTTPException(status_code=400, detail="This is the only active admin. Make another admin first.")
+        user.archived_at = utcnow()
+        audit(session, admin.id, "user.archived", "user", user.id)
+        session.commit()
+    return user_out(user)
+
+
+@router.post("/users/{employee_id}/restore")
+def restore_user(employee_id: str, admin: User = Depends(require_roles("admin")), session=Depends(get_session)):
+    user = _find_user(session, employee_id)
+    if user.archived_at is not None:
+        user.archived_at = None
+        audit(session, admin.id, "user.restored", "user", user.id)
+        session.commit()
     return user_out(user)

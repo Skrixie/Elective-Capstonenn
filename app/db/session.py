@@ -26,6 +26,9 @@ def init_db() -> None:
     if "title" not in {c["name"] for c in inspect(engine).get_columns("conversations")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE conversations ADD COLUMN title VARCHAR(80)"))
+    if "archived_at" not in {c["name"] for c in inspect(engine).get_columns("users")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN archived_at TIMESTAMP"))
 
 
 def get_session():

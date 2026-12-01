@@ -31,6 +31,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), default="employee")
     password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # set = archived: cannot sign in
 
     conversations: Mapped[list["Conversation"]] = relationship(back_populates="user")
 

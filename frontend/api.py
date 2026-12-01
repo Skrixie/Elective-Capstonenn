@@ -76,6 +76,21 @@ def create_user(token, employee_id, name, email, role, password):
         "employee_id": employee_id, "name": name, "email": email, "role": role, "password": password})
 
 
+def edit_user(token, employee_id, **fields):
+    """Admin only: change name, email or role. Raises ApiError(400/404/409)."""
+    return request("PATCH", f"/users/{employee_id}", token, json=fields)
+
+
+def archive_user(token, employee_id):
+    """Admin only: switch an account off. It keeps its history but cannot sign in."""
+    return request("POST", f"/users/{employee_id}/archive", token)
+
+
+def restore_user(token, employee_id):
+    """Admin only: switch an archived account back on."""
+    return request("POST", f"/users/{employee_id}/restore", token)
+
+
 def chat(token, message, conversation_id=None):
     # Who is asking comes from the token. The backend ignores any employee ID in the body.
     return request("POST", "/chat", token, json={"message": message, "conversation_id": conversation_id})

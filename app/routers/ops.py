@@ -216,7 +216,7 @@ def update_ticket(ticket_id: int, body: TicketUpdate, agent: User = Depends(requ
         ticket.assigned_to = agent.id
     elif body.assigned_to:
         target = session.scalar(select(User).where(User.employee_id == body.assigned_to))
-        if target is None or target.role not in STAFF:
+        if target is None or target.archived_at is not None or target.role not in STAFF:
             raise HTTPException(status_code=400, detail="assigned_to must be an agent or admin")
         ticket.assigned_to = target.id
     if body.assign_to_me or body.assigned_to:

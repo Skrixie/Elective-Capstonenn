@@ -70,6 +70,9 @@ def current_user(
     user = session.scalar(select(User).where(User.employee_id == employee_id))
     if user is None:
         raise unauthorized
+    if user.archived_at is not None:   # archived accounts stop working at once, even with a valid token
+        raise HTTPException(status_code=401, detail="This account is archived",
+                            headers={"WWW-Authenticate": "Bearer"})
     return user
 
 

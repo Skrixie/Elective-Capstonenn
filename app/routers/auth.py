@@ -95,6 +95,9 @@ def login(body: LoginRequest, request: Request, session=Depends(get_session)):
             session.commit()
         raise HTTPException(status_code=401, detail=WRONG_LOGIN)
 
+    if user.archived_at is not None:   # checked after the password, so only the account owner learns this
+        raise HTTPException(status_code=403, detail="This account is archived. Ask an admin to restore it.")
+
     audit(session, user.id, "auth.login_ok", "user", user.id)
     session.commit()
     return {
@@ -115,7 +118,7 @@ def reset_password(body: ResetRequest, request: Request, session=Depends(get_ses
     employee_id, fingerprint = parsed
     user = session.scalar(select(User).where(User.employee_id == employee_id))
     # The fingerprint comes from the old password hash. After a reset it no longer matches: single use.
-    if user is None or not hmac.compare_digest(password_fingerprint(user.password_hash), fingerprint):
+    if user is None or user.archived_at is not None or not hmac.compare_digest(password_fingerprint(user.password_hash), fingerprint):
         raise HTTPException(status_code=400, detail=BAD_RESET_LINK)
 
     problem = password_problem(body.new_password, user.employee_id)

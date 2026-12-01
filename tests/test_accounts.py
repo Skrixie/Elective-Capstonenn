@@ -60,3 +60,49 @@ def test_bad_input_is_400(client):
         r = client.post("/users", headers=ADMIN, json={**NEW, **change})
         assert r.status_code == 400, change
     assert client.get("/users", headers=ADMIN).json().__len__() == 3   # nothing was created
+
+
+def test_admin_edits_a_user_and_only_admins_can(client):
+    assert client.patch("/users/E-1001", headers=EMP, json={"name": "X"}).status_code == 403
+    assert client.patch("/users/E-1001", headers=AGENT, json={"name": "X"}).status_code == 403
+    r = client.patch("/users/E-1001", headers=ADMIN,
+                     json={"name": "Alex Renamed", "email": "Alex.New@CapstoneCompany.example", "role": "agent"})
+    assert r.status_code == 200
+    assert r.json()["name"] == "Alex Renamed" and r.json()["email"] == "alex.new@capstonecompany.example"
+    assert r.json()["role"] == "agent"
+    assert client.patch("/users/NOPE-1", headers=ADMIN, json={"name": "X"}).status_code == 404
+
+
+def test_edit_rejects_bad_input_and_duplicate_email(client):
+    assert client.patch("/users/E-1001", headers=ADMIN, json={"email": "nope"}).status_code == 400
+    assert client.patch("/users/E-1001", headers=ADMIN, json={"role": "boss"}).status_code == 400
+    assert client.patch("/users/E-1001", headers=ADMIN, json={"name": "  "}).status_code == 400
+    taken = next(u["email"] for u in client.get("/users", headers=ADMIN).json() if u["employee_id"] == "E-2001")
+    assert client.patch("/users/E-1001", headers=ADMIN, json={"email": taken}).status_code == 409
+
+
+def test_archived_user_cannot_sign_in_or_use_old_token_and_can_be_restored(client):
+    assert client.post("/users", headers=ADMIN, json=NEW).status_code == 201
+    login = client.post("/auth/login", json={"employee_id": "E-4001", "password": NEW["password"]})
+    token = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get("/conversations", headers=token).status_code == 200
+
+    r = client.post("/users/E-4001/archive", headers=ADMIN)
+    assert r.status_code == 200 and r.json()["archived_at"]
+    assert client.get("/conversations", headers=token).status_code == 401
+    again = client.post("/auth/login", json={"employee_id": "E-4001", "password": NEW["password"]})
+    assert again.status_code == 403
+    wrong = client.post("/auth/login", json={"employee_id": "E-4001", "password": "wrong-pass-1"})
+    assert wrong.status_code == 401   # a wrong password still looks like any other failure
+
+    r = client.post("/users/E-4001/restore", headers=ADMIN)
+    assert r.status_code == 200 and r.json()["archived_at"] is None
+    ok = client.post("/auth/login", json={"employee_id": "E-4001", "password": NEW["password"]})
+    assert ok.status_code == 200
+
+
+def test_archive_guards(client):
+    assert client.post("/users/E-1001/archive", headers=EMP).status_code == 403
+    assert client.post("/users/E-3001/archive", headers=ADMIN).status_code == 400    # not yourself
+    assert client.patch("/users/E-3001", headers=ADMIN, json={"role": "agent"}).status_code == 400   # last admin
+    assert client.post("/users/NOPE-1/archive", headers=ADMIN).status_code == 404

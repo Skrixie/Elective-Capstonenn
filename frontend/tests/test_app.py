@@ -71,8 +71,14 @@ class FakeBackend:
                      "link": "http://localhost:8501/?reset_token=good-token", "body": "x",
                      "sent_at": "2026-11-22T10:00:00+00:00"}]
         if (method, path) == ("GET", "/users"):
-            return [{"employee_id": "E-3001", "name": "Adam Admin", "email": "adam@capstonecompany.example",
-                     "role": "admin", "created_at": "2026-11-20"}]
+            return [{"employee_id": "E-1001", "name": "Alex Employee", "email": "alex@capstonecompany.example",
+                     "role": "employee", "created_at": "2026-11-18", "archived_at": None},
+                    {"employee_id": "E-3001", "name": "Adam Admin", "email": "adam@capstonecompany.example",
+                     "role": "admin", "created_at": "2026-11-20", "archived_at": None}]
+        if method == "PATCH" and path.startswith("/users/"):
+            return {"employee_id": path.split("/")[2], **kw["json"]}
+        if method == "POST" and path.startswith("/users/") and path.endswith(("/archive", "/restore")):
+            return {"employee_id": path.split("/")[2]}
         if (method, path) == ("POST", "/users"):
             if kw["json"]["employee_id"] == "E-3001":
                 raise api.ApiError("That employee ID is already in use.", 409)
@@ -296,6 +302,26 @@ def test_admin_account_management_page(backend):
     posts = [c for c in backend.calls if c[:2] == ("POST", "/users")]
     assert len(posts) == 1 and posts[0][3]["json"]["role"] == "agent"
     assert any("E-4001" in s.value for s in at.success)
+
+
+def test_edit_button_opens_a_modal_filled_with_the_account(backend):
+    at = start("E-3001", view="Account Management")
+    assert not [t for t in at.text_input if t.label == "Full name" and t.value == "Alex Employee"]   # closed at first
+    at.button(key="edit_E-1001").click().run()
+    values = {t.label: t.value for t in at.text_input}
+    assert values["Full name"] == "Alex Employee" and values["Email"] == "alex@capstonecompany.example"
+    assert [b for b in at.button if b.key == "save_account"]
+    # The save itself runs inside the modal's own rerun, which AppTest cannot drive.
+    # The PATCH endpoint is covered in tests/test_accounts.py.
+
+
+def test_admin_archives_another_account_but_not_their_own(backend):
+    at = start("E-3001", view="Account Management")
+    assert not [b for b in at.button if b.key == "archive_E-3001"]   # no Archive on your own row
+    assert [b for b in at.button if b.key == "edit_E-3001"]          # but Edit is there
+    at.button(key="archive_E-1001").click().run()
+    assert [c for c in backend.calls if c[:2] == ("POST", "/users/E-1001/archive")]
+    assert any("Archived E-1001" in s.value for s in at.success)
 
 
 def test_account_management_rejects_mismatched_passwords_and_duplicates(backend):
