@@ -51,6 +51,15 @@ h3 { font-size: 1.1rem !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) { display: none; }   /* hide the radio circles */
 [data-testid="stSidebar"] hr { margin: .6rem 0; border-color: var(--line); }
 
+/* account box (profile, status, sign out): a footer pinned to the bottom of the sidebar.
+   The scrolling layer is made static so the box is placed against the sidebar itself, which never scrolls. */
+[data-testid="stSidebarContent"] { position: static !important; }
+[data-testid="stSidebarUserContent"] { padding-bottom: 11rem; }   /* room so the chat list can scroll clear of the box */
+[data-testid="stSidebar"] .st-key-account_box {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 20;
+  background: var(--panel); border-top: 1px solid var(--line); padding: .8rem 1.5rem 1rem;
+}
+
 /* buttons */
 .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
   border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--text);
@@ -85,6 +94,9 @@ h3 { font-size: 1.1rem !important; }
 .conv-meta { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; white-space: nowrap; font-size: .74rem; color: var(--muted); }
 .conv-meta .when { margin-left: auto; color: var(--faint); }
 .conv-meta .new { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 7px; font-weight: 600; font-size: .68rem; }
+
+/* demo accounts on the sign-in page */
+.st-key-demo_box { border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1rem 1rem; margin-top: 1rem; background: #fff; }
 
 /* inputs, forms, containers */
 [data-testid="stForm"] { border: 1px solid var(--line) !important; border-radius: 12px; padding: 1.3rem 1.3rem 1rem; background: #fff; }

@@ -1052,11 +1052,12 @@ def login_view():
                 st.rerun()
 
         if SHOW_DEMO_LOGINS:
-            st.html('<div class="label-sm" style="text-align:center;margin-top:18px">Demo accounts</div>')
-            cols = st.columns(len(DEMO_ACCOUNTS))
-            for col, (who, pw, role) in zip(cols, DEMO_ACCOUNTS):
-                col.button(role, key=f"demo_{who}", width="stretch", type="tertiary",
-                           help=f"Fills in {who}", on_click=fill_demo, args=(who, pw))
+            with st.container(key="demo_box"):   # outlined box around the pre-made accounts
+                st.html('<div class="label-sm" style="text-align:center">Demo accounts</div>')
+                cols = st.columns(len(DEMO_ACCOUNTS))
+                for col, (who, pw, role) in zip(cols, DEMO_ACCOUNTS):
+                    col.button(role, key=f"demo_{who}", width="stretch",
+                               help=f"Fills in {who}", on_click=fill_demo, args=(who, pw))
 
 
 def reset_view(reset_token: str):
@@ -1112,8 +1113,7 @@ def sidebar(user: dict, views: list[str]) -> str:
 
 def sidebar_footer(user: dict):
     """Who is signed in, whether the assistant is up, and sign out. Drawn last so it sits under the chat list."""
-    with st.sidebar:
-        st.divider()
+    with st.sidebar, st.container(key="account_box"):   # ui.py pins this box to the bottom of the sidebar
         st.html(f'<div class="profile"><div class="avatar">{escape(ui.initials(user["name"]))}</div>'
                 f'<div><div class="n">{escape(user["name"])}</div><div class="role">{escape(user["role"])}</div></div></div>')
         online, label = ai_status()
