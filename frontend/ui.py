@@ -101,6 +101,10 @@ h3 { font-size: 1.1rem !important; }
 .conv-meta .when { margin-left: auto; color: var(--faint); }
 .conv-meta .new { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 7px; font-weight: 600; font-size: .68rem; }
 
+/* Accounts table outline: border around the whole list, thin line between rows */
+.st-key-accounts_list { border: 1px solid var(--line-strong); border-radius: 10px; background: #fff; overflow: hidden; gap: 0 !important; }
+.st-key-accounts_list [data-testid="stHorizontalBlock"] { padding: 10px 16px; box-shadow: 0 1px 0 var(--line); }
+.st-key-accounts_list [data-testid="stHorizontalBlock"] [data-testid="stHorizontalBlock"] { padding: 0; box-shadow: none; }
 /* demo accounts on the sign-in page */
 .st-key-demo_box { border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1rem 1rem; margin-top: 1rem; background: #fff; }
 
