@@ -1023,7 +1023,7 @@ def accounts_view(user: dict):
     shown = [a for a in accounts if show_archived or not a.get("archived_at")]
     st.caption(f"{len(shown)} accounts.")
 
-    widths = [1.2, 2, 3, 1.2, 2.2]
+    widths = [1.25, 1.6, 2.85, 0.9, 2.6]   # the last column holds Edit and Archive/Restore side by side
     with st.container(key="accounts_list"):
         head = st.columns(widths, vertical_alignment="center")
         for col, label in zip(head, ["Employee ID", "Name", "Email", "Role", ""]):
